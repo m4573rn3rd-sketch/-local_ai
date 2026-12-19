@@ -1,0 +1,14 @@
+# macOS & Xcode
+.DS_Store
+build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+*.dSYM/
+
+# Prebuilt llama.cpp binary framework (>150 MB with dSYMs; rebuild via scripts/build-llama-xcframework.sh)
+Frameworks/llama.xcframework/
+
+# Local LLM weights & chat transcripts
+*.gguf
+chat-*.md

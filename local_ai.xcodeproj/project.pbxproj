@@ -1,0 +1,618 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A10000010000000000000001 /* LocalAI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000010000000000000001 /* LocalAI.swift */; };
+		A10000020000000000000001 /* TerminalUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000020000000000000001 /* TerminalUI.swift */; };
+		A10000030000000000000001 /* Tools.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000030000000000000001 /* Tools.swift */; };
+		A10000040000000000000001 /* LlamaServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000040000000000000001 /* LlamaServer.swift */; };
+		A10000050000000000000001 /* ChatClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000050000000000000001 /* ChatClient.swift */; };
+		A10000060000000000000001 /* CLIOptions.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000070000000000000001 /* CLIOptions.swift */; };
+		A10000070000000000000001 /* QwenChatFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000080000000000000001 /* QwenChatFormatter.swift */; };
+		A10000080000000000000001 /* NativeLlamaEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000090000000000000001 /* NativeLlamaEngine.swift */; };
+		A10000990000000000000001 /* llama.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* llama.xcframework */; };
+		B10000020000000000000001 /* TerminalUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000020000000000000001 /* TerminalUI.swift */; };
+		B10000030000000000000001 /* Tools.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000030000000000000001 /* Tools.swift */; };
+		B10000040000000000000001 /* LlamaServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000040000000000000001 /* LlamaServer.swift */; };
+		B10000050000000000000001 /* ChatClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000050000000000000001 /* ChatClient.swift */; };
+		B10000060000000000000001 /* CLIOptions.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000070000000000000001 /* CLIOptions.swift */; };
+		B10000070000000000000001 /* QwenChatFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000080000000000000001 /* QwenChatFormatter.swift */; };
+		B10000080000000000000001 /* NativeLlamaEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000090000000000000001 /* NativeLlamaEngine.swift */; };
+		B10000110000000000000001 /* CLIOptionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000110000000000000001 /* CLIOptionsTests.swift */; };
+		B10000120000000000000001 /* ToolsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000120000000000000001 /* ToolsTests.swift */; };
+		B10000130000000000000001 /* ChatClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000130000000000000001 /* ChatClientTests.swift */; };
+		B10000140000000000000001 /* AgentAndServerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000140000000000000001 /* AgentAndServerTests.swift */; };
+		B10000150000000000000001 /* QwenChatFormatterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000150000000000000001 /* QwenChatFormatterTests.swift */; };
+		B10000990000000000000001 /* llama.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* llama.xcframework */; };
+		C10000010000000000000001 /* LocalAIGUIApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000010000000000000001 /* LocalAIGUIApp.swift */; };
+		C10000020000000000000001 /* ChatViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000020000000000000001 /* ChatViewModel.swift */; };
+		C10000030000000000000001 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000030000000000000001 /* ContentView.swift */; };
+		C10000040000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = C20000050000000000000001 /* Assets.xcassets */; };
+		C10000120000000000000001 /* TerminalUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000020000000000000001 /* TerminalUI.swift */; };
+		C10000130000000000000001 /* Tools.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000030000000000000001 /* Tools.swift */; };
+		C10000140000000000000001 /* LlamaServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000040000000000000001 /* LlamaServer.swift */; };
+		C10000150000000000000001 /* ChatClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000050000000000000001 /* ChatClient.swift */; };
+		C10000160000000000000001 /* CLIOptions.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000070000000000000001 /* CLIOptions.swift */; };
+		C10000170000000000000001 /* QwenChatFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000080000000000000001 /* QwenChatFormatter.swift */; };
+		C10000180000000000000001 /* NativeLlamaEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000090000000000000001 /* NativeLlamaEngine.swift */; };
+		C10000980000000000000001 /* llama.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* llama.xcframework */; };
+		C10000990000000000000001 /* llama.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* llama.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		A30000010000000000000001 /* CopyFiles */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = /usr/share/man/man1/;
+			dstSubfolderSpec = 0;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 1;
+		};
+		C30000010000000000000001 /* Embed Frameworks */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			files = (
+				C10000990000000000000001 /* llama.xcframework in Embed Frameworks */,
+			);
+			name = "Embed Frameworks";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		A20000000000000000000001 /* local-ai */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "local-ai"; sourceTree = BUILT_PRODUCTS_DIR; };
+		A20000010000000000000001 /* LocalAI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalAI.swift; sourceTree = "<group>"; };
+		A20000020000000000000001 /* TerminalUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalUI.swift; sourceTree = "<group>"; };
+		A20000030000000000000001 /* Tools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tools.swift; sourceTree = "<group>"; };
+		A20000040000000000000001 /* LlamaServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LlamaServer.swift; sourceTree = "<group>"; };
+		A20000050000000000000001 /* ChatClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatClient.swift; sourceTree = "<group>"; };
+		A20000060000000000000001 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
+		A20000070000000000000001 /* CLIOptions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CLIOptions.swift; sourceTree = "<group>"; };
+		A20000080000000000000001 /* QwenChatFormatter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QwenChatFormatter.swift; sourceTree = "<group>"; };
+		A20000090000000000000001 /* NativeLlamaEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeLlamaEngine.swift; sourceTree = "<group>"; };
+		B20000000000000000000001 /* local_aiTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = local_aiTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		B20000110000000000000001 /* CLIOptionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CLIOptionsTests.swift; sourceTree = "<group>"; };
+		B20000120000000000000001 /* ToolsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolsTests.swift; sourceTree = "<group>"; };
+		B20000130000000000000001 /* ChatClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatClientTests.swift; sourceTree = "<group>"; };
+		B20000140000000000000001 /* AgentAndServerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentAndServerTests.swift; sourceTree = "<group>"; };
+		B20000150000000000000001 /* QwenChatFormatterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QwenChatFormatterTests.swift; sourceTree = "<group>"; };
+		C20000000000000000000001 /* LocalAI.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = LocalAI.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		C20000010000000000000001 /* LocalAIGUIApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalAIGUIApp.swift; sourceTree = "<group>"; };
+		C20000020000000000000001 /* ChatViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatViewModel.swift; sourceTree = "<group>"; };
+		C20000030000000000000001 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		C20000040000000000000001 /* LocalAIGUI.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = LocalAIGUI.entitlements; sourceTree = "<group>"; };
+		C20000050000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		C20000060000000000000001 /* AppIcon.xcf */ = {isa = PBXFileReference; lastKnownFileType = file; path = AppIcon.xcf; sourceTree = "<group>"; };
+		F20000010000000000000001 /* llama.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = llama.xcframework; path = Frameworks/llama.xcframework; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A40000010000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000990000000000000001 /* llama.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B40000010000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B10000990000000000000001 /* llama.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C40000010000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C10000980000000000000001 /* llama.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		A50000010000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				A50000020000000000000001 /* local_ai */,
+				C50000020000000000000001 /* LocalAIGUI */,
+				B50000020000000000000001 /* local_aiTests */,
+				F50000010000000000000001 /* Frameworks */,
+				A20000060000000000000001 /* README.md */,
+				A50000030000000000000001 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A50000020000000000000001 /* local_ai */ = {
+			isa = PBXGroup;
+			children = (
+				A20000010000000000000001 /* LocalAI.swift */,
+				A20000090000000000000001 /* NativeLlamaEngine.swift */,
+				A20000080000000000000001 /* QwenChatFormatter.swift */,
+				A20000070000000000000001 /* CLIOptions.swift */,
+				A20000020000000000000001 /* TerminalUI.swift */,
+				A20000030000000000000001 /* Tools.swift */,
+				A20000040000000000000001 /* LlamaServer.swift */,
+				A20000050000000000000001 /* ChatClient.swift */,
+			);
+			path = local_ai;
+			sourceTree = "<group>";
+		};
+		A50000030000000000000001 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000001 /* local-ai */,
+				C20000000000000000000001 /* LocalAI.app */,
+				B20000000000000000000001 /* local_aiTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		B50000020000000000000001 /* local_aiTests */ = {
+			isa = PBXGroup;
+			children = (
+				B20000110000000000000001 /* CLIOptionsTests.swift */,
+				B20000120000000000000001 /* ToolsTests.swift */,
+				B20000130000000000000001 /* ChatClientTests.swift */,
+				B20000150000000000000001 /* QwenChatFormatterTests.swift */,
+				B20000140000000000000001 /* AgentAndServerTests.swift */,
+			);
+			path = local_aiTests;
+			sourceTree = "<group>";
+		};
+		C50000020000000000000001 /* LocalAIGUI */ = {
+			isa = PBXGroup;
+			children = (
+				C20000010000000000000001 /* LocalAIGUIApp.swift */,
+				C20000020000000000000001 /* ChatViewModel.swift */,
+				C20000030000000000000001 /* ContentView.swift */,
+				C20000050000000000000001 /* Assets.xcassets */,
+				C20000060000000000000001 /* AppIcon.xcf */,
+				C20000040000000000000001 /* LocalAIGUI.entitlements */,
+			);
+			path = LocalAIGUI;
+			sourceTree = "<group>";
+		};
+		F50000010000000000000001 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				F20000010000000000000001 /* llama.xcframework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A60000010000000000000001 /* local_ai */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A90000020000000000000001 /* Build configuration list for PBXNativeTarget "local_ai" */;
+			buildPhases = (
+				A70000010000000000000001 /* Sources */,
+				A40000010000000000000001 /* Frameworks */,
+				A30000010000000000000001 /* CopyFiles */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = local_ai;
+			productName = "local-ai";
+			productReference = A20000000000000000000001 /* local-ai */;
+			productType = "com.apple.product-type.tool";
+		};
+		B60000010000000000000001 /* local_aiTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B90000020000000000000001 /* Build configuration list for PBXNativeTarget "local_aiTests" */;
+			buildPhases = (
+				B70000010000000000000001 /* Sources */,
+				B40000010000000000000001 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = local_aiTests;
+			productName = local_aiTests;
+			productReference = B20000000000000000000001 /* local_aiTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		C60000010000000000000001 /* LocalAIGUI */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C90000020000000000000001 /* Build configuration list for PBXNativeTarget "LocalAIGUI" */;
+			buildPhases = (
+				C70000010000000000000001 /* Sources */,
+				C40000010000000000000001 /* Frameworks */,
+				C80000010000000000000001 /* Resources */,
+				C30000010000000000000001 /* Embed Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = LocalAIGUI;
+			productName = LocalAI;
+			productReference = C20000000000000000000001 /* LocalAI.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A80000010000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 2730;
+				TargetAttributes = {
+					A60000010000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+					B60000010000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+					C60000010000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+				};
+			};
+			buildConfigurationList = A90000010000000000000001 /* Build configuration list for PBXProject "local_ai" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = A50000010000000000000001;
+			productRefGroup = A50000030000000000000001 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				C60000010000000000000001 /* LocalAIGUI */,
+				A60000010000000000000001 /* local_ai */,
+				B60000010000000000000001 /* local_aiTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		C80000010000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C10000040000000000000001 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A70000010000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000010000000000000001 /* LocalAI.swift in Sources */,
+				A10000080000000000000001 /* NativeLlamaEngine.swift in Sources */,
+				A10000070000000000000001 /* QwenChatFormatter.swift in Sources */,
+				A10000060000000000000001 /* CLIOptions.swift in Sources */,
+				A10000020000000000000001 /* TerminalUI.swift in Sources */,
+				A10000030000000000000001 /* Tools.swift in Sources */,
+				A10000040000000000000001 /* LlamaServer.swift in Sources */,
+				A10000050000000000000001 /* ChatClient.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B70000010000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B10000080000000000000001 /* NativeLlamaEngine.swift in Sources */,
+				B10000070000000000000001 /* QwenChatFormatter.swift in Sources */,
+				B10000060000000000000001 /* CLIOptions.swift in Sources */,
+				B10000020000000000000001 /* TerminalUI.swift in Sources */,
+				B10000030000000000000001 /* Tools.swift in Sources */,
+				B10000040000000000000001 /* LlamaServer.swift in Sources */,
+				B10000050000000000000001 /* ChatClient.swift in Sources */,
+				B10000110000000000000001 /* CLIOptionsTests.swift in Sources */,
+				B10000120000000000000001 /* ToolsTests.swift in Sources */,
+				B10000130000000000000001 /* ChatClientTests.swift in Sources */,
+				B10000150000000000000001 /* QwenChatFormatterTests.swift in Sources */,
+				B10000140000000000000001 /* AgentAndServerTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C70000010000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C10000010000000000000001 /* LocalAIGUIApp.swift in Sources */,
+				C10000020000000000000001 /* ChatViewModel.swift in Sources */,
+				C10000030000000000000001 /* ContentView.swift in Sources */,
+				C10000180000000000000001 /* NativeLlamaEngine.swift in Sources */,
+				C10000170000000000000001 /* QwenChatFormatter.swift in Sources */,
+				C10000160000000000000001 /* CLIOptions.swift in Sources */,
+				C10000120000000000000001 /* TerminalUI.swift in Sources */,
+				C10000130000000000000001 /* Tools.swift in Sources */,
+				C10000140000000000000001 /* LlamaServer.swift in Sources */,
+				C10000150000000000000001 /* ChatClient.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		AA0000010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEAD_CODE_STRIPPING = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = macosx;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		AA0000020000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEAD_CODE_STRIPPING = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MTL_FAST_MATH = YES;
+				SDKROOT = macosx;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_COMPILATION_MODE = wholemodule;
+			};
+			name = Release;
+		};
+		AA0000030000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				DEAD_CODE_STRIPPING = YES;
+				ENABLE_HARDENED_RUNTIME = NO;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../lib",
+					"@executable_path",
+					"$(PROJECT_DIR)/Frameworks/llama.xcframework/macos-arm64_x86_64",
+				);
+				PRODUCT_NAME = "local-ai";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		AA0000040000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				DEAD_CODE_STRIPPING = YES;
+				ENABLE_HARDENED_RUNTIME = NO;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../lib",
+					"@executable_path",
+					"$(PROJECT_DIR)/Frameworks/llama.xcframework/macos-arm64_x86_64",
+				);
+				PRODUCT_NAME = "local-ai";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		BA0000030000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				DEAD_CODE_STRIPPING = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@loader_path/../Frameworks",
+					"$(PROJECT_DIR)/Frameworks/llama.xcframework/macos-arm64_x86_64",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "com.local.local-aiTests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		BA0000040000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				DEAD_CODE_STRIPPING = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@loader_path/../Frameworks",
+					"$(PROJECT_DIR)/Frameworks/llama.xcframework/macos-arm64_x86_64",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "com.local.local-aiTests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		CA0000030000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = LocalAIGUI/LocalAIGUI.entitlements;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 2;
+				DEAD_CODE_STRIPPING = YES;
+				ENABLE_HARDENED_RUNTIME = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "Local AI";
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.local.LocalAIGUI;
+				PRODUCT_NAME = LocalAI;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		CA0000040000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = LocalAIGUI/LocalAIGUI.entitlements;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 2;
+				DEAD_CODE_STRIPPING = YES;
+				ENABLE_HARDENED_RUNTIME = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "Local AI";
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.local.LocalAIGUI;
+				PRODUCT_NAME = LocalAI;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A90000010000000000000001 /* Build configuration list for PBXProject "local_ai" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA0000010000000000000001 /* Debug */,
+				AA0000020000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A90000020000000000000001 /* Build configuration list for PBXNativeTarget "local_ai" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA0000030000000000000001 /* Debug */,
+				AA0000040000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		B90000020000000000000001 /* Build configuration list for PBXNativeTarget "local_aiTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BA0000030000000000000001 /* Debug */,
+				BA0000040000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C90000020000000000000001 /* Build configuration list for PBXNativeTarget "LocalAIGUI" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CA0000030000000000000001 /* Debug */,
+				CA0000040000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = A80000010000000000000001 /* Project object */;
+}

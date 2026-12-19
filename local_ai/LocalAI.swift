@@ -1,0 +1,320 @@
+import Darwin
+import Foundation
+
+final class SignalController {
+    private var sigintSource: DispatchSourceSignal?
+    private var sigtermSource: DispatchSourceSignal?
+    private var sighupSource: DispatchSourceSignal?
+    private let lock = NSLock()
+    private var activeTask: Task<Void, Never>?
+    private var onTerminate: (() -> Void)?
+
+    func install(onTerminate: @escaping () -> Void) {
+        self.onTerminate = onTerminate
+        signal(SIGINT, SIG_IGN)
+        signal(SIGTERM, SIG_IGN)
+        signal(SIGHUP, SIG_IGN)
+
+        let intSrc = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
+        intSrc.setEventHandler { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let task = self.activeTask
+            self.lock.unlock()
+            if let task {
+                task.cancel()
+            } else {
+                self.onTerminate?()
+                Darwin.exit(130)
+            }
+        }
+        intSrc.resume()
+        sigintSource = intSrc
+
+        let termSrc = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
+        termSrc.setEventHandler { [weak self] in
+            self?.onTerminate?()
+            Darwin.exit(143)
+        }
+        termSrc.resume()
+        sigtermSource = termSrc
+
+        let hupSrc = DispatchSource.makeSignalSource(signal: SIGHUP, queue: .global())
+        hupSrc.setEventHandler { [weak self] in
+            self?.onTerminate?()
+            Darwin.exit(129)
+        }
+        hupSrc.resume()
+        sighupSource = hupSrc
+    }
+
+    func setActiveTask(_ task: Task<Void, Never>?) {
+        lock.lock()
+        activeTask = task
+        lock.unlock()
+    }
+}
+
+@main
+struct LocalAI {
+    static func printInteractiveHelp() {
+        let help = """
+        \(ANSI.style(ANSI.bold, "Commands:"))
+          \(ANSI.style(ANSI.cyan, "/help"))                 Show this help
+          \(ANSI.style(ANSI.cyan, "/clear"))                Clear conversation history & KV cache
+          \(ANSI.style(ANSI.cyan, "/system [text]"))        Show or set the system prompt
+          \(ANSI.style(ANSI.cyan, "/tools [on|off]"))       Toggle local tool-calling (run_command, read/write/list)
+          \(ANSI.style(ANSI.cyan, "/think [on|off|hide]"))  Toggle reasoning/thinking mode
+          \(ANSI.style(ANSI.cyan, "/temp <0.0-2.0>"))       Set sampling temperature
+          \(ANSI.style(ANSI.cyan, "/models"))               List .gguf models in the models directory
+          \(ANSI.style(ANSI.cyan, "/save [file.md]"))       Save conversation to Markdown
+          \(ANSI.style(ANSI.cyan, "exit")) / \(ANSI.style(ANSI.cyan, "/exit")) / \(ANSI.style(ANSI.cyan, "/quit"))  Exit (or Control+C / Control+D)
+          \(ANSI.style(ANSI.dim, "Tip: Press Control+C while generating to stop just the current reply."))
+        """
+        TerminalIO.writeOut(help + "\n")
+    }
+
+    static func main() async {
+        let options: CLIOptions
+        do {
+            options = try CLIOptions.parse(CommandLine.arguments)
+        } catch {
+            TerminalIO.writeErr("Error: \(error.localizedDescription)\n")
+            Darwin.exit(2)
+        }
+
+        if options.showHelp {
+            TerminalIO.writeOut(CLIOptions.usageText() + "\n")
+            return
+        }
+
+        if options.listModels {
+            let models = ModelStore.listGGUFModels(in: options.modelsDir)
+            if models.isEmpty {
+                TerminalIO.writeOut("No .gguf models found in \(options.modelsDir.path)\n")
+                Darwin.exit(1)
+            }
+            for m in models {
+                let bytes = (try? m.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                let gib = Double(bytes) / pow(1024.0, 3.0)
+                TerminalIO.writeOut(String(format: "%@  (%.2f GiB)  %@\n", m.lastPathComponent, gib, m.path))
+            }
+            return
+        }
+
+        let pipedInput = TerminalIO.readAllPipedStdin()
+        let cliPrompt = options.promptParts.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        let singleShotPrompt: String?
+        if !cliPrompt.isEmpty, let piped = pipedInput {
+            singleShotPrompt = "\(cliPrompt)\n\n\(piped)"
+        } else if !cliPrompt.isEmpty {
+            singleShotPrompt = cliPrompt
+        } else {
+            singleShotPrompt = pipedInput
+        }
+
+        let signals = SignalController()
+        signals.install(onTerminate: {})
+
+        let backend: ChatBackend
+        var nativeEngine: NativeLlamaActor?
+        let modelLabel: String
+        let modeNote: String
+
+        do {
+            if let existingURL = options.url {
+                modelLabel = existingURL.absoluteString
+                modeNote = "HTTP"
+                backend = ChatClient(
+                    baseURL: existingURL,
+                    temperature: options.temperature,
+                    maxTokens: options.maxTokens,
+                    showThinking: !(options.noThink || options.hideThinking),
+                    enableThinking: !options.noThink,
+                    enableTools: !options.noTools
+                )
+            } else {
+                let modelPath = try ModelStore.resolveModelPath(modelArg: options.model, modelsDir: options.modelsDir)
+                modelLabel = modelPath.lastPathComponent
+                modeNote = "in-process Metal"
+                let showLoading = isatty(STDERR_FILENO) != 0 && !options.verbose
+                if showLoading {
+                    TerminalIO.writeErr(ANSI.style(ANSI.dim, "Loading \(modelLabel) on Metal..."))
+                }
+                let loaded = try NativeLlamaActor(
+                    modelPath: modelPath,
+                    ctxSize: options.ctxSize,
+                    gpuLayers: 99,
+                    verbose: options.verbose
+                )
+                if showLoading {
+                    TerminalIO.writeErr("\r\u{001B}[K")
+                }
+                nativeEngine = loaded
+                backend = NativeLlamaBackend(
+                    engine: loaded,
+                    temperature: options.temperature,
+                    maxTokens: options.maxTokens,
+                    showThinking: !(options.noThink || options.hideThinking),
+                    enableThinking: !options.noThink,
+                    enableTools: !options.noTools
+                )
+            }
+        } catch {
+            TerminalIO.writeErr("\nError: \(error.localizedDescription)\n")
+            Darwin.exit(1)
+        }
+
+        var baseSystemPrompt = options.systemPrompt
+        var messages: [[String: Any]] = [
+            ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools)
+        ]
+        var approvedTools = Set<String>()
+
+        if let prompt = singleShotPrompt {
+            messages.append(["role": "user", "content": prompt])
+            do {
+                let (timings, interrupted) = try await TurnRunner.runTurnWithTools(
+                    client: backend,
+                    messages: &messages,
+                    printPrefix: false,
+                    autoApproveAll: options.autoApprove,
+                    approvedTools: &approvedTools,
+                    onTaskChange: { signals.setActiveTask($0) }
+                )
+                if options.showStats && isatty(STDERR_FILENO) != 0 {
+                    let s = formatStats(timings: timings)
+                    if !s.isEmpty { TerminalIO.writeErr(s + "\n") }
+                }
+                if interrupted { Darwin.exit(130) }
+                return
+            } catch {
+                TerminalIO.writeErr("Error: \(error.localizedDescription)\n")
+                Darwin.exit(1)
+            }
+        }
+
+        // Interactive REPL
+        let thinkState = options.noThink ? "off" : (options.hideThinking ? "hidden" : "on")
+        let toolsState = backend.enableTools ? "on" : "off"
+        TerminalIO.writeOut(
+            ANSI.style("\(ANSI.bold);\(ANSI.magenta)", "local-ai")
+                + ANSI.style(ANSI.dim, " (\(modeNote))  model=\(modelLabel)  ctx=\(options.ctxSize)  thinking=\(thinkState)  tools=\(toolsState)\n")
+        )
+        TerminalIO.writeOut(ANSI.style(ANSI.dim, "Type a message to chat, /help for commands, or 'exit' (or Control+C) to quit.\n\n"))
+
+        while let rawInput = TerminalIO.promptLine(ANSI.style("\(ANSI.bold);\(ANSI.cyan)", "You> ")) {
+            let input = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+            if input.isEmpty { continue }
+
+            let lower = input.lowercased()
+            if lower == "exit" || lower == "quit" {
+                return
+            }
+
+            if input.hasPrefix("/") {
+                let split = input.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+                let cmd = split.first.map { String($0).lowercased() } ?? ""
+                let rest = split.count > 1 ? String(split[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
+
+                switch cmd {
+                case "/exit", "/quit", "/q":
+                    return
+                case "/help", "/h":
+                    printInteractiveHelp()
+                case "/clear":
+                    messages = [ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools)]
+                    approvedTools.removeAll()
+                    if let eng = nativeEngine {
+                        await eng.resetCache()
+                    }
+                    TerminalIO.writeOut(ANSI.style(ANSI.dim, "Conversation cleared (KV cache and tool approvals reset).\n\n"))
+                case "/system":
+                    if !rest.isEmpty {
+                        baseSystemPrompt = rest
+                        messages[0] = ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools)
+                        TerminalIO.writeOut(ANSI.style(ANSI.dim, "System prompt updated.\n\n"))
+                    } else {
+                        TerminalIO.writeOut(ANSI.style(ANSI.dim, "System prompt: \(baseSystemPrompt)\n\n"))
+                    }
+                case "/tools":
+                    switch rest.lowercased() {
+                    case "on", "true", "1": backend.enableTools = true
+                    case "off", "false", "0": backend.enableTools = false
+                    default: backend.enableTools.toggle()
+                    }
+                    messages[0] = ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools)
+                    TerminalIO.writeOut(ANSI.style(ANSI.dim, "Tools: \(backend.enableTools ? "on" : "off")\n\n"))
+                case "/think":
+                    switch rest.lowercased() {
+                    case "on", "true", "1":
+                        backend.enableThinking = true
+                        backend.showThinking = true
+                    case "off", "false", "0":
+                        backend.enableThinking = false
+                        backend.showThinking = false
+                    case "hide":
+                        backend.enableThinking = true
+                        backend.showThinking = false
+                    default:
+                        backend.enableThinking.toggle()
+                        backend.showThinking = backend.enableThinking
+                    }
+                    let state = backend.showThinking ? "on" : (backend.enableThinking ? "hidden" : "off")
+                    TerminalIO.writeOut(ANSI.style(ANSI.dim, "Thinking mode: \(state)\n\n"))
+                case "/temp":
+                    if let val = Double(rest), val >= 0.0, val <= 2.0 {
+                        backend.temperature = val
+                        TerminalIO.writeOut(ANSI.style(ANSI.dim, "Temperature set to \(val)\n\n"))
+                    } else {
+                        TerminalIO.writeOut(ANSI.style(ANSI.yellow, "Usage: /temp <0.0-2.0>\n\n"))
+                    }
+                case "/models":
+                    let models = ModelStore.listGGUFModels(in: options.modelsDir)
+                    if models.isEmpty {
+                        TerminalIO.writeOut(ANSI.style(ANSI.yellow, "No .gguf models found in \(options.modelsDir.path)\n\n"))
+                    } else {
+                        for m in models {
+                            let bytes = (try? m.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                            let gib = Double(bytes) / pow(1024.0, 3.0)
+                            let marker = m.lastPathComponent == modelLabel ? ANSI.style(ANSI.green, " (active)") : ""
+                            TerminalIO.writeOut(String(format: "  %@  (%.2f GiB)%@\n", m.lastPathComponent, gib, marker))
+                        }
+                        TerminalIO.writeOut("\n")
+                    }
+                case "/save":
+                    do {
+                        let saved = try ConversationStore.save(messages, filename: rest.isEmpty ? nil : rest)
+                        TerminalIO.writeOut(ANSI.style(ANSI.dim, "Saved conversation to \(saved.path)\n\n"))
+                    } catch {
+                        TerminalIO.writeOut(ANSI.style(ANSI.red, "Failed to save: \(error.localizedDescription)\n\n"))
+                    }
+                default:
+                    TerminalIO.writeOut(ANSI.style(ANSI.yellow, "Unknown command: \(cmd). Type /help for available commands.\n\n"))
+                }
+                continue
+            }
+
+            messages.append(["role": "user", "content": input])
+            do {
+                let (timings, _) = try await TurnRunner.runTurnWithTools(
+                    client: backend,
+                    messages: &messages,
+                    printPrefix: true,
+                    autoApproveAll: options.autoApprove,
+                    approvedTools: &approvedTools,
+                    onTaskChange: { signals.setActiveTask($0) }
+                )
+                if options.showStats {
+                    let s = formatStats(timings: timings)
+                    if !s.isEmpty { TerminalIO.writeOut(s + "\n") }
+                }
+                TerminalIO.writeOut("\n")
+            } catch {
+                messages.removeLast()
+                TerminalIO.writeOut(ANSI.style(ANSI.red, "Error: \(error.localizedDescription)\n\n"))
+            }
+        }
+        TerminalIO.writeOut("\n")
+    }
+}
