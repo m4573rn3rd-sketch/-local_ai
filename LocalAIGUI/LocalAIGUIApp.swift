@@ -23,6 +23,24 @@ struct LocalAIGUIApp: App {
         }
         .defaultSize(width: 820, height: 640)
         .commands {
+            CommandGroup(replacing: .appInfo) {
+                Button("About \(AppMetadata.appName)") {
+                    let credits = NSMutableAttributedString(
+                        string: "Developer: \(AppMetadata.developerName)\nEmail: \(AppMetadata.developerEmail)\n\(AppMetadata.repositoryURL)\n\nPowered in-process by llama.cpp on Apple Silicon Metal.",
+                        attributes: [
+                            .font: NSFont.systemFont(ofSize: 11),
+                            .foregroundColor: NSColor.secondaryLabelColor
+                        ]
+                    )
+                    NSApplication.shared.orderFrontStandardAboutPanel(options: [
+                        .applicationName: AppMetadata.appName,
+                        .applicationVersion: AppMetadata.version,
+                        .credits: credits,
+                        .init(rawValue: "Copyright"): AppMetadata.copyright
+                    ])
+                }
+            }
+
             CommandGroup(after: .newItem) {
                 Button("Clear Conversation") {
                     viewModel.clearConversation()

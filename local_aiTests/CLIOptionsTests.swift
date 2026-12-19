@@ -87,4 +87,13 @@ final class CLIOptionsTests: XCTestCase {
     func testRejectsInvalidURL() {
         XCTAssertThrowsError(try CLIOptions.parse(["local-ai", "--url", "not-a-url"]))
     }
+
+    func testVersionFlagAndDeveloperMetadata() throws {
+        let opts = try CLIOptions.parse(["local-ai", "--version"])
+        XCTAssertTrue(opts.showVersion)
+        XCTAssertEqual(AppMetadata.developerName, "Brandon McClain")
+        XCTAssertEqual(AppMetadata.developerEmail, "m4573rn3rd@gmail.com")
+        XCTAssertTrue(AppMetadata.versionLine.contains("Brandon McClain"))
+        XCTAssertTrue(AppMetadata.versionLine.contains("m4573rn3rd@gmail.com"))
+    }
 }

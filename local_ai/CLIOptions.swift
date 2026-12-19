@@ -1,5 +1,18 @@
 import Foundation
 
+enum AppMetadata {
+    static let appName = "Local AI"
+    static let version = "1.0.0"
+    static let developerName = "Brandon McClain"
+    static let developerEmail = "m4573rn3rd@gmail.com"
+    static let repositoryURL = "https://github.com/m4573rn3rd-sketch/-local_ai"
+    static let copyright = "Copyright © 2026 Brandon McClain (m4573rn3rd@gmail.com)"
+
+    static var versionLine: String {
+        "\(appName) \(version) — \(developerName) <\(developerEmail)>"
+    }
+}
+
 struct CLIOptions: Equatable {
     var promptParts: [String] = []
     var model: String?
@@ -17,6 +30,7 @@ struct CLIOptions: Equatable {
     var listModels: Bool = false
     var verbose: Bool = false
     var showHelp: Bool = false
+    var showVersion: Bool = false
 
     static let defaultModelName = "Qwen3.5-4B-Q4_K_M.gguf"
 
@@ -36,6 +50,8 @@ struct CLIOptions: Equatable {
             switch arg {
             case "-h", "--help":
                 opts.showHelp = true
+            case "-V", "--version":
+                opts.showVersion = true
             case "-m", "--model":
                 opts.model = try requireValue(arg)
             case "--models-dir":
@@ -117,6 +133,7 @@ struct CLIOptions: Equatable {
           --no-stats                Hide token/sec stats
           --list-models             List available .gguf models and exit
           -v, --verbose             Show raw llama-server logs
+          -V, --version             Show version and developer info
           -h, --help                Show this help
         """
     }

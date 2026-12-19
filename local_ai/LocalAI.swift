@@ -88,6 +88,11 @@ struct LocalAI {
             return
         }
 
+        if options.showVersion {
+            TerminalIO.writeOut(AppMetadata.versionLine + "\n")
+            return
+        }
+
         if options.listModels {
             let models = ModelStore.listGGUFModels(in: options.modelsDir)
             if models.isEmpty {
