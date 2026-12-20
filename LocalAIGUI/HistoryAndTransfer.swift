@@ -14,9 +14,11 @@ struct PersistedChatMessage: Codable, Identifiable, Equatable {
     var thinking: String = ""
     var stats: String = ""
     var toolName: String? = nil
+    var modelLabel: String? = nil
+    var contextContent: String? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id, role, content, thinking, stats, toolName
+        case id, role, content, thinking, stats, toolName, modelLabel, contextContent
     }
 
     init(
@@ -25,7 +27,9 @@ struct PersistedChatMessage: Codable, Identifiable, Equatable {
         content: String,
         thinking: String = "",
         stats: String = "",
-        toolName: String? = nil
+        toolName: String? = nil,
+        modelLabel: String? = nil,
+        contextContent: String? = nil
     ) {
         self.id = id
         self.role = role
@@ -33,6 +37,8 @@ struct PersistedChatMessage: Codable, Identifiable, Equatable {
         self.thinking = thinking
         self.stats = stats
         self.toolName = toolName
+        self.modelLabel = modelLabel
+        self.contextContent = contextContent
     }
 
     init(from decoder: Decoder) throws {
@@ -43,6 +49,77 @@ struct PersistedChatMessage: Codable, Identifiable, Equatable {
         thinking = try c.decodeIfPresent(String.self, forKey: .thinking) ?? ""
         stats = try c.decodeIfPresent(String.self, forKey: .stats) ?? ""
         toolName = try c.decodeIfPresent(String.self, forKey: .toolName)
+        modelLabel = try c.decodeIfPresent(String.self, forKey: .modelLabel)
+        contextContent = try c.decodeIfPresent(String.self, forKey: .contextContent)
+    }
+}
+
+/// Builds a provider-safe, strictly alternating `[[String: Any]]` message array from conversation items
+/// so switching between Local GGUF, Gemini, ChatGPT, Claude, and External MCP never loses context
+/// (including attached file text and prior tool results) or triggers provider-specific tool_call schema errors.
+enum CrossModelContextBuilder {
+    static func buildAPIMessages(
+        systemMessage: [String: Any],
+        messages: [PersistedChatMessage]
+    ) -> [[String: Any]] {
+        var out: [[String: Any]] = [systemMessage]
+        var pendingToolNotes: [String] = []
+
+        func appendMerged(role: String, text: String) {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            if let last = out.last,
+               (last["role"] as? String) == role,
+               let prev = last["content"] as? String {
+                out[out.count - 1]["content"] = prev + "\n\n" + trimmed
+            } else {
+                out.append(["role": role, "content": trimmed])
+            }
+        }
+
+        func flushPendingToolsAsAssistant() {
+            guard !pendingToolNotes.isEmpty else { return }
+            let block = pendingToolNotes.joined(separator: "\n")
+            pendingToolNotes.removeAll()
+            appendMerged(role: "assistant", text: block)
+        }
+
+        for msg in messages {
+            switch msg.role {
+            case .user:
+                flushPendingToolsAsAssistant()
+                let body = (msg.contextContent?.isEmpty == false ? msg.contextContent! : msg.content)
+                appendMerged(role: "user", text: body)
+
+            case .tool:
+                let name = msg.toolName ?? "tool"
+                let detail = (msg.contextContent?.isEmpty == false ? msg.contextContent! : msg.content)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !detail.isEmpty {
+                    let clipped = detail.count > 1200 ? String(detail.prefix(1200)) + "…" : detail
+                    pendingToolNotes.append("[Previous tool call — \(name): \(clipped)]")
+                }
+
+            case .assistant:
+                var parts: [String] = []
+                if !pendingToolNotes.isEmpty {
+                    parts.append(pendingToolNotes.joined(separator: "\n"))
+                    pendingToolNotes.removeAll()
+                }
+                let text = msg.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty {
+                    parts.append(text)
+                }
+                if !parts.isEmpty {
+                    appendMerged(role: "assistant", text: parts.joined(separator: "\n\n"))
+                }
+
+            case .error:
+                break
+            }
+        }
+        flushPendingToolsAsAssistant()
+        return out
     }
 }
 
