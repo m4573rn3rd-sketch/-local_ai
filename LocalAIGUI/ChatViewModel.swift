@@ -1352,7 +1352,7 @@ final class ChatViewModel: ObservableObject {
                     messages[idx].content = res.content
                     messages[idx].thinking = res.thinking
                     messages[idx].stats = Self.stripANSI(formatStats(timings: res.timings))
-                    if res.content.isEmpty && res.thinking.isEmpty && !res.toolCalls.isEmpty {
+                    if res.content.isEmpty && res.thinking.isEmpty {
                         messages.remove(at: idx)
                     }
                 }
@@ -1816,7 +1816,7 @@ final class ChatViewModel: ObservableObject {
                     messages[pIdx].subMessages[sIdx].content = res.content
                     messages[pIdx].subMessages[sIdx].thinking = res.thinking
                     messages[pIdx].subMessages[sIdx].stats = Self.stripANSI(formatStats(timings: res.timings))
-                    if res.content.isEmpty && res.thinking.isEmpty && (!res.toolCalls.isEmpty || res.interrupted) {
+                    if res.content.isEmpty && res.thinking.isEmpty {
                         messages[pIdx].subMessages.remove(at: sIdx)
                     }
                 }

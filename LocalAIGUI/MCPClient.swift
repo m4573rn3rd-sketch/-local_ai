@@ -408,54 +408,85 @@ enum MCPClient {
         var completionTokens = 0
         var interrupted = false
 
-        for try await line in bytes.lines {
-            if Task.isCancelled {
-                interrupted = true
-                break
-            }
-            guard line.hasPrefix("data:") else { continue }
-            let dataStr = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-            if dataStr == "[DONE]" { break }
-            guard let data = dataStr.data(using: .utf8),
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                continue
-            }
+        do {
+            for try await line in bytes.lines {
+                if Task.isCancelled {
+                    interrupted = true
+                    break
+                }
+                guard line.hasPrefix("data:") else { continue }
+                let dataStr = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+                if dataStr == "[DONE]" { break }
+                guard let data = dataStr.data(using: .utf8),
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    continue
+                }
 
-            if let usage = json["usage"] as? [String: Any] {
-                if let p = usage["prompt_tokens"] as? Int { promptTokens = p }
-                if let c = usage["completion_tokens"] as? Int { completionTokens = c }
-            }
-
-            guard let choices = json["choices"] as? [[String: Any]],
-                  let delta = choices.first?["delta"] as? [String: Any] else {
-                continue
-            }
-
-            if let r = delta["reasoning_content"] as? String, !r.isEmpty {
-                thinking += r
-                callbacks.onThinking?(r)
-            }
-            if let c = delta["content"] as? String, !c.isEmpty {
-                content += c
-                callbacks.onContent?(c)
-            }
-            if let tcDeltas = delta["tool_calls"] as? [[String: Any]] {
-                for tc in tcDeltas {
-                    let idx = (tc["index"] as? Int) ?? 0
-                    var entry = toolCallsByIdx[idx] ?? ToolCallItem(
-                        id: "mcp_call_\(idx)_\(UUID().uuidString.prefix(6))",
-                        type: "function",
-                        name: "",
-                        arguments: ""
-                    )
-                    if let id = tc["id"] as? String, !id.isEmpty { entry.id = id }
-                    if let fn = tc["function"] as? [String: Any] {
-                        if let n = fn["name"] as? String { entry.name += n }
-                        if let a = fn["arguments"] as? String { entry.arguments += a }
+                if let errObj = json["error"] {
+                    let msg: String
+                    if let dict = errObj as? [String: Any], let m = dict["message"] as? String {
+                        msg = m
+                    } else {
+                        msg = String(describing: errObj)
                     }
-                    toolCallsByIdx[idx] = entry
+                    throw NSError(
+                        domain: "MCPClient",
+                        code: 500,
+                        userInfo: [NSLocalizedDescriptionKey: "MCP Server (\(server.name)) error: \(msg)"]
+                    )
+                }
+
+                if let usage = json["usage"] as? [String: Any] {
+                    if let p = usage["prompt_tokens"] as? Int { promptTokens = p }
+                    if let c = usage["completion_tokens"] as? Int { completionTokens = c }
+                }
+
+                guard let choices = json["choices"] as? [[String: Any]],
+                      let delta = choices.first?["delta"] as? [String: Any] else {
+                    continue
+                }
+
+                if let r = delta["reasoning_content"] as? String, !r.isEmpty {
+                    thinking += r
+                    callbacks.onThinking?(r)
+                }
+                if let c = delta["content"] as? String, !c.isEmpty {
+                    content += c
+                    callbacks.onContent?(c)
+                }
+                if let tcDeltas = delta["tool_calls"] as? [[String: Any]] {
+                    for tc in tcDeltas {
+                        let idx = (tc["index"] as? Int) ?? 0
+                        var entry = toolCallsByIdx[idx] ?? ToolCallItem(
+                            id: "mcp_call_\(idx)_\(UUID().uuidString.prefix(6))",
+                            type: "function",
+                            name: "",
+                            arguments: ""
+                        )
+                        if let id = tc["id"] as? String, !id.isEmpty { entry.id = id }
+                        if let fn = tc["function"] as? [String: Any] {
+                            if let n = fn["name"] as? String { entry.name += n }
+                            if let a = fn["arguments"] as? String { entry.arguments += a }
+                        }
+                        toolCallsByIdx[idx] = entry
+                    }
                 }
             }
+        } catch is CancellationError {
+            interrupted = true
+        } catch let urlErr as URLError where urlErr.code == .cancelled {
+            interrupted = true
+        }
+
+        let sortedCalls = toolCallsByIdx.keys.sorted().compactMap { toolCallsByIdx[$0] }.filter { !$0.name.isEmpty }
+        if !interrupted && content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && thinking.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && sortedCalls.isEmpty {
+            throw NSError(
+                domain: "MCPClient",
+                code: 502,
+                userInfo: [NSLocalizedDescriptionKey: "MCP Server (\(server.name)) returned an empty response."]
+            )
         }
 
         let elapsedSec = max(0.001, Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000_000.0)
@@ -468,7 +499,6 @@ enum MCPClient {
             "predicted_ms": elapsedSec * 1000.0,
             "predicted_per_second": Double(finalOut) / elapsedSec
         ]
-        let sortedCalls = toolCallsByIdx.keys.sorted().compactMap { toolCallsByIdx[$0] }.filter { !$0.name.isEmpty }
         return (content, thinking, sortedCalls, timings, interrupted)
     }
 
