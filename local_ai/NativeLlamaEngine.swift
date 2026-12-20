@@ -224,13 +224,12 @@ actor NativeLlamaActor {
             return ("", "", [], [:], true)
         }
         clearAbortFlag()
-        let prompt = QwenChatFormatter.formatPrompt(
+        let promptTokens = fitPromptToContext(
             messages: messages,
             tools: tools,
             enableThinking: enableThinking,
-            family: templateFamily
+            vocab: vocab
         )
-        let promptTokens = tokenize(text: prompt, vocab: vocab, addSpecial: true, parseSpecial: true)
         guard !promptTokens.isEmpty else {
             throw NSError(domain: "NativeLlamaEngine", code: 4, userInfo: [NSLocalizedDescriptionKey: "Prompt tokenized to 0 tokens."])
         }
@@ -238,7 +237,7 @@ actor NativeLlamaActor {
             throw NSError(
                 domain: "NativeLlamaEngine",
                 code: 5,
-                userInfo: [NSLocalizedDescriptionKey: "Prompt (\(promptTokens.count) tokens) exceeds context window (\(ctxSize)). Clear chat or increase --ctx-size."]
+                userInfo: [NSLocalizedDescriptionKey: "Prompt (\(promptTokens.count) tokens) exceeds context window (\(ctxSize)). Clear chat or raise Context Window in Controls (⌥⌘\\) / --ctx-size."]
             )
         }
 
@@ -395,6 +394,67 @@ actor NativeLlamaActor {
 
         let (visibleText, toolCalls) = QwenChatFormatter.extractToolCalls(from: splitter.fullResponse)
         return (visibleText, splitter.fullThinking.trimmingCharacters(in: .whitespacesAndNewlines), toolCalls, timings, interrupted)
+    }
+
+    /// Automatically fits a conversation (+ large attached files) into the active `ctxSize` window
+    /// by dropping oldest history turns first and, if still oversized, trimming the longest message content.
+    private func fitPromptToContext(
+        messages: [[String: Any]],
+        tools: [[String: Any]]?,
+        enableThinking: Bool,
+        vocab: OpaquePointer
+    ) -> [llama_token] {
+        let reserve = min(256, max(32, Int(ctxSize) / 4))
+        let targetLimit = max(32, Int(ctxSize) - reserve)
+
+        func encode(_ msgs: [[String: Any]]) -> [llama_token] {
+            let formatted = QwenChatFormatter.formatPrompt(
+                messages: msgs,
+                tools: tools,
+                enableThinking: enableThinking,
+                family: templateFamily
+            )
+            return tokenize(text: formatted, vocab: vocab, addSpecial: true, parseSpecial: true)
+        }
+
+        var working = messages
+        var tokens = encode(working)
+        if tokens.count <= targetLimit {
+            return tokens
+        }
+
+        // Pass 1: Drop oldest non-system messages while keeping system prompt + latest turn
+        let hasSystem = (working.first?["role"] as? String) == "system"
+        let minCount = hasSystem ? 2 : 1
+        while tokens.count > targetLimit && working.count > minCount {
+            let removeIdx = hasSystem ? 1 : 0
+            working.remove(at: removeIdx)
+            tokens = encode(working)
+        }
+        if tokens.count <= targetLimit {
+            return tokens
+        }
+
+        // Pass 2: Still too large (e.g. a large attached file) — trim the longest non-system message content
+        let startIdx = hasSystem ? 1 : 0
+        for _ in 0..<8 {
+            if tokens.count <= targetLimit { break }
+            guard let longestIdx = (startIdx..<working.count).max(by: {
+                ((working[$0]["content"] as? String)?.count ?? 0) < ((working[$1]["content"] as? String)?.count ?? 0)
+            }),
+            let text = working[longestIdx]["content"] as? String,
+            text.count > 200 else {
+                break
+            }
+            let ratio = Double(targetLimit) / Double(max(tokens.count, targetLimit + 1))
+            let newLen = max(160, Int(Double(text.count) * min(0.82, ratio * 0.90)))
+            let trimmed = String(text.prefix(newLen))
+                + "\n\n[... content trimmed to fit \(ctxSize)-token local context window ...]"
+            working[longestIdx]["content"] = trimmed
+            tokens = encode(working)
+        }
+
+        return tokens
     }
 
     private func tokenize(text: String, vocab: OpaquePointer, addSpecial: Bool, parseSpecial: Bool) -> [llama_token] {
