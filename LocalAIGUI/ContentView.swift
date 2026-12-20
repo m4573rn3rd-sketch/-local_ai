@@ -720,7 +720,7 @@ private struct MessageBubble: View {
                         if !item.generatedImagePaths.isEmpty {
                             ForEach(item.generatedImagePaths, id: \.self) { path in
                                 let imgURL = URL(fileURLWithPath: path)
-                                if let nsImg = NSImage(contentsOf: imgURL) {
+                                if let nsImg = MediaImageCache.shared.image(for: imgURL) {
                                     VStack(alignment: .leading, spacing: 6) {
                                         Image(nsImage: nsImg)
                                             .resizable()
@@ -731,7 +731,21 @@ private struct MessageBubble: View {
                                                 RoundedRectangle(cornerRadius: 10)
                                                     .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
                                             )
+                                            .contentShape(Rectangle())
+                                            .onTapGesture(count: 2) {
+                                                NSWorkspace.shared.open(imgURL)
+                                            }
+                                            .help("Double-click to open image")
                                         HStack(spacing: 8) {
+                                            Button {
+                                                NSWorkspace.shared.open(imgURL)
+                                            } label: {
+                                                Label("Open", systemImage: "arrow.up.right.square")
+                                                    .font(.caption2)
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.mini)
+
                                             Button {
                                                 NSPasteboard.general.clearContents()
                                                 NSPasteboard.general.writeObjects([nsImg])

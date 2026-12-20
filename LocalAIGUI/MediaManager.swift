@@ -2,6 +2,30 @@ import AppKit
 import Foundation
 import SwiftUI
 
+/// Lightweight in-memory image cache so Media Manager & chat bubbles render smoothly without re-decoding PNGs on every redraw.
+final class MediaImageCache: @unchecked Sendable {
+    static let shared = MediaImageCache()
+    private let cache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 64
+        return c
+    }()
+
+    func image(for url: URL) -> NSImage? {
+        let key = url.path as NSString
+        if let cached = cache.object(forKey: key) {
+            return cached
+        }
+        guard let img = NSImage(contentsOf: url) else { return nil }
+        cache.setObject(img, forKey: key)
+        return img
+    }
+
+    func evict(url: URL) {
+        cache.removeObject(forKey: url.path as NSString)
+    }
+}
+
 enum ImageGenerationBackend: String, CaseIterable, Identifiable, Codable {
     case nanoBanana3 = "gemini-nano-banana-3"
     case nanoBanana2 = "gemini-3.1-flash-image"
@@ -804,10 +828,15 @@ final class MediaManagerViewModel: NSObject, ObservableObject, URLSessionDownloa
     }
 
     func deleteItem(_ item: MediaItem) {
+        MediaImageCache.shared.evict(url: fileURL(for: item))
         items = store.deleteItem(id: item.id)
         if selectedItemID == item.id {
             selectedItemID = items.first?.id
         }
+    }
+
+    func openInDefaultApp(_ item: MediaItem) {
+        NSWorkspace.shared.open(fileURL(for: item))
     }
 
     func copyImageToClipboard(_ item: MediaItem) {
