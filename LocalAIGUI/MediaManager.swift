@@ -31,6 +31,7 @@ enum ImageGenerationBackend: String, CaseIterable, Identifiable, Codable {
     case nanoBanana2 = "gemini-3.1-flash-image"
     case nanoBananaPro = "gemini-3-pro-image"
     case localMetal = "local-metal"
+    case mcpServer = "mcp-server"
 
     var id: String { rawValue }
 
@@ -40,6 +41,7 @@ enum ImageGenerationBackend: String, CaseIterable, Identifiable, Codable {
         case .nanoBanana2: return "Nano Banana 2 (Cloud)"
         case .nanoBananaPro: return "Nano Banana Pro (Cloud)"
         case .localMetal: return "Local Metal Diffusion (Offline)"
+        case .mcpServer: return "MCP Server (Remote)"
         }
     }
 
@@ -49,16 +51,23 @@ enum ImageGenerationBackend: String, CaseIterable, Identifiable, Codable {
         case .nanoBanana2: return "Nano Banana 2"
         case .nanoBananaPro: return "Nano Banana Pro"
         case .localMetal: return "Local Metal"
+        case .mcpServer: return "MCP Server"
         }
     }
 
     var isCloud: Bool {
-        self != .localMetal
+        switch self {
+        case .nanoBanana3, .nanoBanana2, .nanoBananaPro: return true
+        case .localMetal, .mcpServer: return false
+        }
     }
 
     static func fromAgentHint(_ raw: String?) -> ImageGenerationBackend? {
         guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !s.isEmpty else {
             return nil
+        }
+        if s.contains("mcp") || s.contains("remote") || s.contains("server") {
+            return .mcpServer
         }
         if s.contains("local") || s.contains("offline") || s.contains("sd") || s.contains("diffusion") {
             return .localMetal
@@ -530,6 +539,50 @@ enum AIImageGenerator {
         return item
     }
 
+    /// Generates an image remotely via a connected MCP Server (`/v1/images/generations` or `tools/call` `generate_image`)
+    /// and saves the PNG to `~/Documents/LocalAI/media/`.
+    static func generateWithMCPServer(
+        server: MCPServerConfig,
+        prompt: String,
+        negativePrompt: String = "",
+        aspectRatio: ImageAspectRatio = .square,
+        baseResolution: Int = 384,
+        steps: Int? = 8,
+        store: MediaLibraryStore = .shared,
+        sourceSessionID: UUID? = nil
+    ) async throws -> MediaItem {
+        try store.ensureDirectory()
+        let dims = scaledDimensions(for: aspectRatio, base: baseResolution)
+        let res = try await MCPClient.generateImage(
+            server: server,
+            prompt: prompt,
+            negativePrompt: negativePrompt,
+            width: dims.width,
+            height: dims.height,
+            steps: steps
+        )
+        return try saveGeneratedImageBytes(
+            res.imageData,
+            ext: "png",
+            prompt: prompt,
+            negativePrompt: negativePrompt,
+            backend: "MCP (\(server.name))",
+            modelName: res.modelName,
+            aspectRatio: aspectRatio,
+            store: store,
+            sourceSessionID: sourceSessionID
+        )
+    }
+
+    private static func scaledDimensions(for aspect: ImageAspectRatio, base: Int) -> (width: Int, height: Int) {
+        let clampedBase = max(256, min(512, (base / 64) * 64))
+        let scale = Double(clampedBase) / 512.0
+        let raw = aspect.localDimensions
+        let w = max(128, (Int((Double(raw.width) * scale).rounded()) / 64) * 64)
+        let h = max(128, (Int((Double(raw.height) * scale).rounded()) / 64) * 64)
+        return (w, h)
+    }
+
     private static func saveGeneratedImageBytes(
         _ bytes: Data,
         ext: String,
@@ -599,6 +652,9 @@ final class MediaManagerViewModel: NSObject, ObservableObject, URLSessionDownloa
     @Published var selectedBackend: ImageGenerationBackend = .localMetal
     @Published var selectedAspectRatio: ImageAspectRatio = .square
     @Published var localSteps: Double = 16
+    @Published var selectedMCPServerID: UUID? = nil
+    @Published var mcpSteps: Double = 8
+    @Published var mcpResolution: Int = 384
     @Published var availableLocalModels: [URL] = []
     @Published var selectedLocalModelURL: URL? = nil
     @Published var isGenerating: Bool = false
@@ -613,6 +669,7 @@ final class MediaManagerViewModel: NSObject, ObservableObject, URLSessionDownloa
     let store: MediaLibraryStore
     let imageModelsDir: URL
     private let externalAPIs: ExternalAPISettingsStore
+    private let mcpStore: MCPSettingsStore?
     private var downloadSession: URLSession?
     private var currentDownloadTask: URLSessionDownloadTask?
     private var currentDownloadModel: DownloadableImageModel?
@@ -622,17 +679,31 @@ final class MediaManagerViewModel: NSObject, ObservableObject, URLSessionDownloa
     init(
         store: MediaLibraryStore = .shared,
         imageModelsDir: URL = AIImageGenerator.defaultImageModelsDir(),
-        externalAPIs: ExternalAPISettingsStore
+        externalAPIs: ExternalAPISettingsStore,
+        mcpStore: MCPSettingsStore? = nil
     ) {
         self.store = store
         self.imageModelsDir = imageModelsDir
         self.externalAPIs = externalAPIs
+        self.mcpStore = mcpStore
         super.init()
         refreshLibrary()
         refreshLocalModels()
+        selectedMCPServerID = mcpStore?.servers.first?.id
         if selectedLocalModelURL == nil && externalAPIs.hasKey(for: .gemini) {
             selectedBackend = .nanoBanana3
         }
+    }
+
+    var availableMCPServers: [MCPServerConfig] {
+        mcpStore?.servers ?? []
+    }
+
+    func selectedMCPServer(fallback: MCPServerConfig? = nil) -> MCPServerConfig? {
+        if let id = selectedMCPServerID, let found = availableMCPServers.first(where: { $0.id == id }) {
+            return found
+        }
+        return fallback ?? availableMCPServers.first
     }
 
     var sdCLIAvailable: Bool {
@@ -694,6 +765,9 @@ final class MediaManagerViewModel: NSObject, ObservableObject, URLSessionDownloa
         let neg = negativePromptText
         let localModel = selectedLocalModelURL
         let steps = Int(localSteps)
+        let mcpServer = selectedMCPServer()
+        let mcpStepCount = Int(mcpSteps)
+        let mcpRes = mcpResolution
 
         Task {
             do {
@@ -708,6 +782,19 @@ final class MediaManagerViewModel: NSObject, ObservableObject, URLSessionDownloa
                         store: store
                     )
                     item = res.item
+                } else if backend == .mcpServer {
+                    guard let server = mcpServer else {
+                        throw NSError(domain: "MediaManager", code: 404, userInfo: [NSLocalizedDescriptionKey: "No External MCP server configured. Add one in Settings (⌘,) → MCP Servers."])
+                    }
+                    item = try await AIImageGenerator.generateWithMCPServer(
+                        server: server,
+                        prompt: prompt,
+                        negativePrompt: neg,
+                        aspectRatio: aspect,
+                        baseResolution: mcpRes,
+                        steps: mcpStepCount,
+                        store: store
+                    )
                 } else {
                     guard let modelURL = localModel else {
                         throw NSError(domain: "MediaManager", code: 404, userInfo: [NSLocalizedDescriptionKey: "No local image model installed. Download Stable Diffusion 1.5 or SD-Turbo below."])
@@ -733,18 +820,38 @@ final class MediaManagerViewModel: NSObject, ObservableObject, URLSessionDownloa
     }
 
     /// Invoked by main conversation and sub-conversation agents via the `generate_image` tool.
-    /// Supports explicit `nano_banana_3` / `local`, or `"auto"` (tries Nano Banana 3 when key is set, falls back gracefully to Local Metal on quota/429).
+    /// Supports explicit `nano_banana_3` / `local` / `mcp`, or `"auto"` (uses active MCP server if connected & capable, or Local Metal / Nano Banana 3).
     func generateForAgent(
         prompt: String,
         aspectRatioRaw: String?,
         backendHint: String?,
-        sourceSessionID: UUID?
+        sourceSessionID: UUID?,
+        activeMCPServer: MCPServerConfig? = nil
     ) async throws -> (item: MediaItem, note: String) {
         refreshLocalModels()
         let aspect = ImageAspectRatio.parse(aspectRatioRaw)
         let requested = ImageGenerationBackend.fromAgentHint(backendHint)
         let geminiKey = externalAPIs.apiKey(for: .gemini)
         let localModel = selectedLocalModelURL ?? availableLocalModels.first
+
+        // Explicit MCP Server request
+        if requested == .mcpServer {
+            guard let server = activeMCPServer ?? selectedMCPServer() else {
+                throw NSError(domain: "AIImageGenerator", code: 404, userInfo: [NSLocalizedDescriptionKey: "No MCP Server configured. Add one in Settings (⌘,) → MCP Servers."])
+            }
+            let item = try await AIImageGenerator.generateWithMCPServer(
+                server: server,
+                prompt: prompt,
+                aspectRatio: aspect,
+                baseResolution: mcpResolution,
+                steps: Int(mcpSteps),
+                store: store,
+                sourceSessionID: sourceSessionID
+            )
+            refreshLibrary()
+            selectedItemID = item.id
+            return (item, "Generated remotely on MCP Server \(server.name) (\(item.modelName))")
+        }
 
         // Explicit local request
         if requested == .localMetal {
@@ -789,6 +896,26 @@ final class MediaManagerViewModel: NSObject, ObservableObject, URLSessionDownloa
                 refreshLibrary()
                 selectedItemID = item.id
                 return (item, "Nano Banana quota reached (HTTP 429) — automatically generated locally on Metal (\(localModel!.lastPathComponent)).")
+            }
+        }
+
+        // Auto mode: if actively chatting with an MCP server, try generating on that MCP server first; fall back cleanly if unsupported
+        if let server = activeMCPServer {
+            do {
+                let item = try await AIImageGenerator.generateWithMCPServer(
+                    server: server,
+                    prompt: prompt,
+                    aspectRatio: aspect,
+                    baseResolution: mcpResolution,
+                    steps: Int(mcpSteps),
+                    store: store,
+                    sourceSessionID: sourceSessionID
+                )
+                refreshLibrary()
+                selectedItemID = item.id
+                return (item, "Generated remotely on MCP Server \(server.name) (\(item.modelName))")
+            } catch {
+                // Fall through to Local Metal / Nano Banana if MCP server doesn't host sd-cli
             }
         }
 

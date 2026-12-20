@@ -61,7 +61,7 @@ struct MediaManagerWindowView: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Media Manager")
                             .font(.headline)
-                        Text("Nano Banana 3 & Local Metal Diffusion")
+                        Text("Nano Banana 3, Local Metal & MCP")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -113,6 +113,54 @@ struct MediaManagerWindowView: View {
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
+                        } else if media.selectedBackend == .mcpServer {
+                            if media.availableMCPServers.isEmpty {
+                                Text("No External MCP servers configured. Add one in Settings (⌘,) → MCP Servers.")
+                                    .font(.caption2)
+                                    .foregroundStyle(.orange)
+                            } else {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text("MCP Server")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    Picker("MCP Server", selection: Binding(
+                                        get: { media.selectedMCPServerID ?? media.availableMCPServers.first?.id },
+                                        set: { media.selectedMCPServerID = $0 }
+                                    )) {
+                                        ForEach(media.availableMCPServers) { srv in
+                                            Text(srv.name).tag(Optional(srv.id))
+                                        }
+                                    }
+                                    .labelsHidden()
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                                    HStack {
+                                        Text("Resolution")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        Spacer()
+                                        Picker("Resolution", selection: $media.mcpResolution) {
+                                            Text("256px (Fast)").tag(256)
+                                            Text("384px (Balanced)").tag(384)
+                                            Text("512px (Detailed)").tag(512)
+                                        }
+                                        .labelsHidden()
+                                        .frame(width: 145)
+                                    }
+
+                                    HStack(spacing: 8) {
+                                        Text("Steps: \(Int(media.mcpSteps))")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 62, alignment: .leading)
+                                        Slider(value: $media.mcpSteps, in: 4...20, step: 1)
+                                    }
+
+                                    Text("Generates remotely via `/v1/images/generations` or MCP `generate_image` tool.")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
                         } else {
                             Text("Uses your Google Gemini API key (Settings ⌘,) with `\(media.selectedBackend.rawValue)`.")
                                 .font(.caption2)
@@ -147,7 +195,7 @@ struct MediaManagerWindowView: View {
                             }
                         }
 
-                        if media.selectedBackend == .localMetal {
+                        if media.selectedBackend == .localMetal || media.selectedBackend == .mcpServer {
                             TextField("Negative prompt (optional, e.g. blurry, watermark)", text: $media.negativePromptText)
                                 .textFieldStyle(.roundedBorder)
                                 .font(.caption)

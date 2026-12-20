@@ -188,7 +188,7 @@ final class ChatViewModel: ObservableObject {
         return mgr
     }()
     lazy var mediaManager: MediaManagerViewModel = {
-        let mgr = MediaManagerViewModel(externalAPIs: externalAPIs)
+        let mgr = MediaManagerViewModel(externalAPIs: externalAPIs, mcpStore: mcpStore)
         mgr.onAttachImageToChat = { [weak self] url in
             self?.addAttachments(urls: [url])
         }
@@ -1657,12 +1657,19 @@ final class ChatViewModel: ObservableObject {
             }
             let ratio = parsedArgs["aspect_ratio"] as? String
             let backend = parsedArgs["backend"] as? String
+            let activeMCP: MCPServerConfig?
+            if case .mcp(let serverID) = activeSelection {
+                activeMCP = mcpStore.server(for: serverID)
+            } else {
+                activeMCP = nil
+            }
             do {
                 let (item, note) = try await mediaManager.generateForAgent(
                     prompt: prompt,
                     aspectRatioRaw: ratio,
                     backendHint: backend,
-                    sourceSessionID: currentSessionID
+                    sourceSessionID: currentSessionID,
+                    activeMCPServer: activeMCP
                 )
                 let url = mediaManager.fileURL(for: item)
                 let payload: [String: Any] = [

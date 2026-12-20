@@ -184,7 +184,7 @@ enum LocalTools {
             "type": "function",
             "function": [
                 "name": "generate_image",
-                "description": "Generate an AI image using Nano Banana 3 (cloud) or Local Metal Diffusion (offline) and save it to the Media Manager library (~/Documents/LocalAI/media/).",
+                "description": "Generate an AI image using Nano Banana 3 (cloud), Local Metal Diffusion (offline), or a connected MCP Server, and save it to the Media Manager library (~/Documents/LocalAI/media/).",
                 "parameters": [
                     "type": "object",
                     "properties": [
@@ -198,7 +198,7 @@ enum LocalTools {
                         ],
                         "backend": [
                             "type": "string",
-                            "description": "Optional backend: 'auto' (default), 'nano_banana_3', or 'local'."
+                            "description": "Optional backend: 'auto' (default), 'nano_banana_3', 'local', or 'mcp'."
                         ]
                     ],
                     "required": ["prompt"]
