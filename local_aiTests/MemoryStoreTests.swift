@@ -716,4 +716,39 @@ final class MemoryStoreTests: XCTestCase {
         XCTAssertEqual(subPayload.map { $0["role"] as? String }, ["system", "user", "assistant", "user", "assistant", "user"])
         XCTAssertEqual(subPayload.last?["content"] as? String, "Should it return uptime too?")
     }
+
+    func testWorkspaceStateStorePersistenceAndDefaults() throws {
+        let dir = tempDir.appendingPathComponent("workspace-state")
+        let wsStore = WorkspaceStateStore(directory: dir)
+        XCTAssertNil(wsStore.load())
+
+        let sid = UUID()
+        let subPID = UUID()
+        let fid = UUID()
+        let state = WorkspaceSessionState(
+            lastSessionID: sid,
+            lastSubchatParentID: subPID,
+            lastModelKind: "external",
+            lastModelIdentifier: "gemini",
+            lastFolderFilterKind: "folder",
+            lastFolderID: fid,
+            showSidebar: false,
+            showInspector: true,
+            workingDirectoryPath: "/Users/bmcclain/Code/local_ai",
+            lastDraftText: "Continue refactoring"
+        )
+        wsStore.save(state)
+
+        let reloaded = try XCTUnwrap(wsStore.load())
+        XCTAssertEqual(reloaded.lastSessionID, sid)
+        XCTAssertEqual(reloaded.lastSubchatParentID, subPID)
+        XCTAssertEqual(reloaded.lastModelKind, "external")
+        XCTAssertEqual(reloaded.lastModelIdentifier, "gemini")
+        XCTAssertEqual(reloaded.lastFolderFilterKind, "folder")
+        XCTAssertEqual(reloaded.lastFolderID, fid)
+        XCTAssertFalse(reloaded.showSidebar)
+        XCTAssertTrue(reloaded.showInspector)
+        XCTAssertEqual(reloaded.workingDirectoryPath, "/Users/bmcclain/Code/local_ai")
+        XCTAssertEqual(reloaded.lastDraftText, "Continue refactoring")
+    }
 }

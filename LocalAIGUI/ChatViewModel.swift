@@ -106,7 +106,9 @@ final class ChatViewModel: ObservableObject {
     @Published var toolHistory: [ToolExecutionRecord] = []
     @Published var tokenUsage: TokenUsageLedger = TokenUsageLedger()
     @Published var sessionTokenUsage: TokenUsageLedger = TokenUsageLedger()
-    @Published var selectedFolderFilter: SidebarFolderFilter = .all
+    @Published var selectedFolderFilter: SidebarFolderFilter = .all {
+        didSet { saveWorkspaceState() }
+    }
     @Published var conversationSortOrder: ConversationSortOrder = {
         if let raw = UserDefaults.standard.string(forKey: "local_ai_sort_order"),
            let parsed = ConversationSortOrder(rawValue: raw) {
@@ -119,8 +121,24 @@ final class ChatViewModel: ObservableObject {
         }
     }
     @Published var sidebarSearchText: String = ""
-    @Published var showSidebar: Bool = true
-    @Published var showInspector: Bool = true
+    @Published var showSidebar: Bool = true {
+        didSet { saveWorkspaceState() }
+    }
+    @Published var showInspector: Bool = true {
+        didSet { saveWorkspaceState() }
+    }
+    @Published var workingDirectory: URL = {
+        let defaultRepo = expandPath("~/Code/local_ai")
+        if FileManager.default.fileExists(atPath: defaultRepo.path) {
+            return defaultRepo
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
+    }() {
+        didSet {
+            refreshSystemMessage()
+            saveWorkspaceState()
+        }
+    }
     @Published var showNewFolderSheet: Bool = false
     @Published private(set) var currentSessionID = UUID()
     @Published var showMemorySheet: Bool = false
@@ -149,11 +167,14 @@ final class ChatViewModel: ObservableObject {
 
     private var baseSystemPrompt: String {
         let trimmed = customSystemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? Self.defaultSystemPrompt : trimmed
+        let core = trimmed.isEmpty ? Self.defaultSystemPrompt : trimmed
+        return "\(core)\nCurrent working directory: \(workingDirectory.path)"
     }
 
     let memoryStore: MemoryStore
     let historyStore: ChatHistoryStore
+    let workspaceStore: WorkspaceStateStore
+    private var isRestoringWorkspace: Bool = false
     let voice = VoiceController()
     let externalAPIs: ExternalAPISettingsStore
     let mcpStore: MCPSettingsStore
@@ -209,6 +230,7 @@ final class ChatViewModel: ObservableObject {
     ) {
         self.memoryStore = memoryStore
         self.historyStore = historyStore
+        self.workspaceStore = WorkspaceStateStore(directory: historyStore.directory)
         self.externalAPIs = externalAPIs ?? ExternalAPISettingsStore()
         self.mcpStore = mcpStore ?? MCPSettingsStore()
         voice.onTranscriptUpdate = { [weak self] transcript in
@@ -222,14 +244,163 @@ final class ChatViewModel: ObservableObject {
         refreshMemoryFiles()
         refreshHistory()
         applyAppearance()
-        apiMessages = [ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: enableTools, memoryStore: memoryStore)]
         refreshModels()
+
+        // Restore where the user was last working (folder, panels, cwd, active session, sub-chat, draft, model)
+        let restoredSelection = restoreLastWorkspaceState()
+        if apiMessages.isEmpty {
+            apiMessages = [ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: enableTools, memoryStore: memoryStore)]
+        }
+
         if autoLoadModel {
-            if let initial = selectedModelURL {
+            if let restored = restoredSelection {
+                selectModel(restored)
+            } else if let initial = selectedModelURL {
                 selectModel(.local(initial))
             } else {
                 modelStatus = "No .gguf model found — click Open GGUF or select an External API"
             }
+        }
+    }
+
+    func chooseWorkingDirectoryPanel() {
+        let panel = NSOpenPanel()
+        panel.title = "Select Working Folder"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = workingDirectory
+        if panel.runModal() == .OK, let url = panel.url {
+            workingDirectory = url.standardizedFileURL
+        }
+    }
+
+    func openWorkingDirectoryInFinder() {
+        NSWorkspace.shared.open(workingDirectory)
+    }
+
+    func saveWorkspaceState() {
+        guard !isRestoringWorkspace else { return }
+        let modelKind: String?
+        let modelID: String?
+        switch activeSelection {
+        case .local(let url):
+            modelKind = "local"
+            modelID = url.path
+        case .external(let provider):
+            modelKind = "external"
+            modelID = provider.rawValue
+        case .mcp(let serverID):
+            modelKind = "mcp"
+            modelID = serverID.uuidString
+        case nil:
+            modelKind = nil
+            modelID = nil
+        }
+
+        let folderKind: String
+        let folderID: UUID?
+        switch selectedFolderFilter {
+        case .all:
+            folderKind = "all"
+            folderID = nil
+        case .unfiled:
+            folderKind = "unfiled"
+            folderID = nil
+        case .folder(let fid):
+            folderKind = "folder"
+            folderID = fid
+        }
+
+        let state = WorkspaceSessionState(
+            lastSessionID: messages.isEmpty ? nil : currentSessionID,
+            lastSubchatParentID: activeSubchatParentID,
+            lastModelKind: modelKind,
+            lastModelIdentifier: modelID,
+            lastFolderFilterKind: folderKind,
+            lastFolderID: folderID,
+            showSidebar: showSidebar,
+            showInspector: showInspector,
+            workingDirectoryPath: workingDirectory.path,
+            lastDraftText: inputText,
+            updatedAt: Date()
+        )
+        workspaceStore.save(state)
+    }
+
+    private func restoreLastWorkspaceState() -> ModelSelection? {
+        guard let saved = workspaceStore.load() else { return nil }
+        isRestoringWorkspace = true
+        defer { isRestoringWorkspace = false }
+
+        showSidebar = saved.showSidebar
+        showInspector = saved.showInspector
+
+        if let wdPath = saved.workingDirectoryPath, !wdPath.isEmpty {
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: wdPath, isDirectory: &isDir), isDir.boolValue {
+                workingDirectory = URL(fileURLWithPath: wdPath).standardizedFileURL
+            }
+        }
+
+        if let fk = saved.lastFolderFilterKind {
+            switch fk {
+            case "unfiled":
+                selectedFolderFilter = .unfiled
+            case "folder":
+                if let fid = saved.lastFolderID, folders.contains(where: { $0.id == fid }) {
+                    selectedFolderFilter = .folder(fid)
+                } else {
+                    selectedFolderFilter = .all
+                }
+            default:
+                selectedFolderFilter = .all
+            }
+        }
+
+        if let sid = saved.lastSessionID,
+           let session = savedSessions.first(where: { $0.id == sid }) {
+            currentSessionID = session.id
+            currentSessionCreatedAt = session.createdAt
+            currentSessionFolderID = session.folderID
+            messages = Self.fromPersisted(session.messages)
+            rebuildAPIMessagesFromUI()
+            if let subPID = saved.lastSubchatParentID,
+               messages.contains(where: { $0.id == subPID && $0.role == .assistant && !$0.content.isEmpty }) {
+                activeSubchatParentID = subPID
+            }
+        }
+
+        if !saved.lastDraftText.isEmpty {
+            inputText = saved.lastDraftText
+        }
+
+        // Resolve last active model/backend if still available
+        guard let kind = saved.lastModelKind, let ident = saved.lastModelIdentifier else {
+            return nil
+        }
+        switch kind {
+        case "local":
+            let url = URL(fileURLWithPath: ident).standardizedFileURL
+            if FileManager.default.fileExists(atPath: url.path) {
+                if !availableModels.contains(url) {
+                    availableModels.insert(url, at: 0)
+                }
+                return .local(url)
+            }
+            return nil
+        case "external":
+            if let provider = ExternalAPIProvider(rawValue: ident), externalAPIs.hasKey(for: provider) {
+                return .external(provider)
+            }
+            return nil
+        case "mcp":
+            if let uuid = UUID(uuidString: ident), mcpStore.server(for: uuid) != nil {
+                return .mcp(uuid)
+            }
+            return nil
+        default:
+            return nil
         }
     }
 
@@ -381,6 +552,7 @@ final class ChatViewModel: ObservableObject {
         priorSwitchTask?.cancel()
 
         activeSelection = selection
+        saveWorkspaceState()
         isLoadingModel = true
         switch selection {
         case .local(let url):
@@ -659,6 +831,7 @@ final class ChatViewModel: ObservableObject {
         let archive = historyStore.upsertSession(session)
         savedSessions = archive.sessions
         folders = archive.folders
+        saveWorkspaceState()
     }
 
     func restoreSession(_ session: SavedChatSession) {
@@ -672,6 +845,7 @@ final class ChatViewModel: ObservableObject {
         currentSessionFolderID = session.folderID
         messages = Self.fromPersisted(session.messages)
         rebuildAPIMessagesFromUI()
+        saveWorkspaceState()
         if let eng = engine {
             Task { await eng.resetCache() }
         }
@@ -906,6 +1080,7 @@ final class ChatViewModel: ObservableObject {
     }
 
     func shutdownForTermination() {
+        saveWorkspaceState()
         stopBuiltInMCPServer()
         voice.shutdown()
         modelSwitchGeneration &+= 1
@@ -941,6 +1116,7 @@ final class ChatViewModel: ObservableObject {
         messages.removeAll()
         approvedTools.removeAll()
         refreshMemoryFiles()
+        saveWorkspaceState()
         apiMessages = [ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: enableTools, memoryStore: memoryStore)]
         if let eng = engine {
             Task { await eng.resetCache() }
@@ -1269,8 +1445,17 @@ final class ChatViewModel: ObservableObject {
                     case .allow:
                         let toolName = tc.name
                         let store = memoryStore
+                        var execArgs = parsedArgs
+                        if (toolName == "run_command" || toolName == "list_dir") {
+                            let key = (toolName == "run_command") ? "cwd" : "path"
+                            let existing = (execArgs[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                            if existing.isEmpty {
+                                execArgs[key] = workingDirectory.path
+                            }
+                        }
+                        let finalArgs = execArgs
                         let (resultStr, summary) = await Task.detached(priority: .userInitiated) {
-                            LocalTools.execute(name: toolName, args: parsedArgs, memoryStore: store)
+                            LocalTools.execute(name: toolName, args: finalArgs, memoryStore: store)
                         }.value
                         toolHistory = historyStore.appendToolRecord(
                             ToolExecutionRecord(
@@ -1322,12 +1507,14 @@ final class ChatViewModel: ObservableObject {
             return
         }
         activeSubchatParentID = messageID
+        saveWorkspaceState()
     }
 
     func closeSubchat() {
         stopSubchatGenerating()
-        persistCurrentSession()
         activeSubchatParentID = nil
+        persistCurrentSession()
+        saveWorkspaceState()
     }
 
     func stopSubchatGenerating() {

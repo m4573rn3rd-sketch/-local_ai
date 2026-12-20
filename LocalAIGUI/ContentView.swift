@@ -2730,6 +2730,9 @@ struct ModelInspectorView: View {
                     // 1. Active Model Card & Cloud Model Selector
                     activeModelSection
 
+                    // 1b. Active Working Directory (remembered across launches)
+                    workingDirectorySection
+
                     // 2. Supported Capabilities Badges
                     capabilitiesSection
 
@@ -2974,6 +2977,40 @@ struct ModelInspectorView: View {
             .padding(4)
         } label: {
             Text("Active Model")
+                .font(.caption.weight(.semibold))
+        }
+    }
+
+    private var workingDirectorySection: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "folder.fill")
+                        .font(.caption)
+                        .foregroundStyle(Color.accentColor)
+                    Text(viewModel.workingDirectory.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                        .font(.caption.monospaced())
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                }
+                HStack(spacing: 6) {
+                    Button("Change…") {
+                        viewModel.chooseWorkingDirectoryPanel()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    Button("Finder") {
+                        viewModel.openWorkingDirectoryInFinder()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(4)
+        } label: {
+            Text("Working Folder")
                 .font(.caption.weight(.semibold))
         }
     }
