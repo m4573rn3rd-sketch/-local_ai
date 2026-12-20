@@ -48,7 +48,8 @@ enum ExternalAPIProvider: String, CaseIterable, Identifiable, Codable, Hashable 
     }
 
     func supportsTopP(for model: String) -> Bool {
-        supportsTemperature(for: model)
+        if self == .claude { return false }
+        return supportsTemperature(for: model)
     }
 
     func supportsThinkingControl(for model: String) -> Bool {
@@ -558,7 +559,6 @@ enum ExternalAPIClient {
             "model": model,
             "max_tokens": maxTokens,
             "temperature": temperature,
-            "top_p": topP,
             "stream": true,
             "messages": anthropicMessages
         ]
