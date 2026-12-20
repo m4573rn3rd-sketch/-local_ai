@@ -194,7 +194,7 @@ extension Notification.Name {
 /// Persists AI-generated images and metadata in `~/Documents/LocalAI/media/`.
 final class MediaLibraryStore {
     static var shared: MediaLibraryStore {
-        MediaLibraryStore(directory: expandPath("~/Documents/LocalAI/media"))
+        MediaLibraryStore(directory: StorageLocations.directory(for: .generatedMedia))
     }
 
     let directory: URL
@@ -305,7 +305,7 @@ struct DownloadableImageModel: Identifiable, Hashable {
 /// Generates images via Google Nano Banana 3 (Gemini Image API) or locally on Apple Silicon Metal via `stable-diffusion.cpp` (`sd-cli`).
 enum AIImageGenerator {
     static func defaultImageModelsDir() -> URL {
-        expandPath("~/Downloads/source/image_models")
+        StorageLocations.directory(for: .imageModels)
     }
 
     static func listLocalImageModels(in dir: URL = defaultImageModelsDir()) -> [URL] {
@@ -716,25 +716,28 @@ final class MediaManagerViewModel: NSObject, ObservableObject, URLSessionDownloa
     @Published var downloadProgress: Double = 0
     @Published var downloadStatusText: String = ""
 
-    let store: MediaLibraryStore
-    let imageModelsDir: URL
+    var store: MediaLibraryStore
+    var imageModelsDir: URL
     private let externalAPIs: ExternalAPISettingsStore
     private let mcpStore: MCPSettingsStore?
     private var downloadSession: URLSession?
     private var currentDownloadTask: URLSessionDownloadTask?
     private var currentDownloadModel: DownloadableImageModel?
     private var mediaChangeObserver: NSObjectProtocol?
+    private var storageChangeObserver: NSObjectProtocol?
+    private let usesSharedStorageDefaults: Bool
 
     var onAttachImageToChat: ((URL) -> Void)?
 
     init(
-        store: MediaLibraryStore = .shared,
-        imageModelsDir: URL = AIImageGenerator.defaultImageModelsDir(),
+        store: MediaLibraryStore? = nil,
+        imageModelsDir: URL? = nil,
         externalAPIs: ExternalAPISettingsStore,
         mcpStore: MCPSettingsStore? = nil
     ) {
-        self.store = store
-        self.imageModelsDir = imageModelsDir
+        self.usesSharedStorageDefaults = (store == nil && imageModelsDir == nil)
+        self.store = store ?? MediaLibraryStore.shared
+        self.imageModelsDir = imageModelsDir ?? AIImageGenerator.defaultImageModelsDir()
         self.externalAPIs = externalAPIs
         self.mcpStore = mcpStore
         super.init()
@@ -753,10 +756,31 @@ final class MediaManagerViewModel: NSObject, ObservableObject, URLSessionDownloa
                 self?.refreshLibrary()
             }
         }
+        if usesSharedStorageDefaults {
+            storageChangeObserver = NotificationCenter.default.addObserver(
+                forName: .localAIStorageLocationsDidChange,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.reloadStorageLocations()
+                }
+            }
+        }
+    }
+
+    func reloadStorageLocations() {
+        store = MediaLibraryStore.shared
+        imageModelsDir = AIImageGenerator.defaultImageModelsDir()
+        refreshLibrary()
+        refreshLocalModels()
     }
 
     deinit {
         if let obs = mediaChangeObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        if let obs = storageChangeObserver {
             NotificationCenter.default.removeObserver(obs)
         }
     }

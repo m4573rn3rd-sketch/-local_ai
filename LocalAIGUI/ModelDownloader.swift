@@ -88,7 +88,7 @@ final class ModelDownloadManager: NSObject, ObservableObject {
     @Published var lastError: String?
     @Published var lastCompletedFilename: String?
 
-    let modelsDir: URL
+    var modelsDir: URL
     var onModelsChanged: (() -> Void)?
 
     private var tasksByFilename: [String: URLSessionDownloadTask] = [:]
