@@ -6,8 +6,14 @@ Native **Swift macOS GUI app (`LocalAI.app`) + Command Line Tool (`local-ai`)** 
 
 ## Screenshots
 
-### Native macOS App (`LocalAI.app`)
-![LocalAI.app Chat Window on Apple Silicon Metal](docs/screenshots/localai-chat.png)
+### Native macOS App (`LocalAI.app` — Dark Mode, 3-Pane Workspace)
+![LocalAI.app Dark Mode 3-Pane Workspace](docs/screenshots/localai-chat.png)
+
+### Native macOS App (`LocalAI.app` — Light Mode)
+![LocalAI.app Light Mode](docs/screenshots/localai-chat-light.png)
+
+### Settings — Appearance, Voice & Audio, External APIs & Model Downloader (`⌘,`)
+![LocalAI Settings, Voice & External APIs](docs/screenshots/localai-settings.png)
 
 ### Persistent Markdown (`.md`) Memory Manager (`⌘M`)
 ![LocalAI Markdown Memory Manager](docs/screenshots/localai-memory.png)
@@ -17,11 +23,11 @@ Native **Swift macOS GUI app (`LocalAI.app`) + Command Line Tool (`local-ai`)** 
 
 ## Features
 
-- **In-Process Apple Silicon Metal Engine** — Links `Frameworks/llama.xcframework` directly (`NativeLlamaEngine.swift`) with Flash Attention, `q8_0` KV cache, and prefix-cache reuse.
-- **Native SwiftUI macOS App (`LocalAI.app`)** — Model picker, Open GGUF dialog, Thinking toggle, Tools toggle, live streaming tokens/sec stats, and native tool-approval sheets.
+- **In-Process Apple Silicon Metal + Optional Cloud APIs** — Runs `.gguf` models (`Qwen3.5-4B`, `Phi-4-mini`, `Gemma 3n E2B/E4B`, `Llama 3`) locally on Metal with safe single-model switching, OR switch to **Google Gemini**, **OpenAI ChatGPT**, or **Anthropic Claude** directly from the top Model dropdown.
+- **Native 3-Pane macOS SwiftUI App (`LocalAI.app`)** — Collapsible left **Conversations & Folders Sidebar (`⌘\`)**, collapsible right **Model Controls & Token Usage Inspector (`⌥⌘\`)**, **File Attachments (`⌘U` + drag-and-drop for Text, Code, PDF, and Images)**, **Light / Dark / System mode (`⇧⌘D`)**, **Voice Input (`⌘L`) & Spoken Responses**, built-in **GGUF Model Downloader (`⌘,`)**, **History (`⌘Y`)**, **Import/Export (`⌘I`/`⌘E`)**, and **Help (`⌘?`)**.
 - **Persistent Markdown (`.md`) Memory** — Saves human-readable dated notes in `~/Documents/LocalAI/memory/` (`MEMORY.md` + custom topic `.md` files). Auto-injected into every new conversation, editable live via **`⌘M`** in `LocalAI.app` or `/memory`, `/remember`, and `/forget` in `local-ai`.
 - **Confirmation-Gated Local Tools** — `run_command`, `read_file`, `write_file`, `list_dir`, plus sandboxed memory tools (`save_memory`, `read_memory`, `list_memories`, `forget_memory`).
-- **40 XCTest Unit & Regression Tests** — Fast (<0.2s) test suite covering CLI parsing, tool execution, Markdown memory, Qwen3.5 formatting, and SSE streaming.
+- **48 XCTest Unit & Regression Tests** — Fast (~0.2s) test suite covering CLI parsing, tool execution, Markdown memory, folders & sorting, file attachments, Local vs. Cloud token usage, External API payloads, voice sanitization, and SSE streaming.
 
 ## Open, Run & Test in Xcode
 
@@ -30,14 +36,14 @@ Open `local_ai.xcodeproj` in Xcode (`open ~/Code/local_ai/local_ai.xcodeproj`) a
 - **`LocalAIGUI` + `⌘R`** — launches `LocalAI.app` with model picker, thinking toggle, tools toggle, Markdown Memory manager (`⌘M`), and native tool-approval sheets.
 - **`local_ai` + `⌘R`** — builds the Swift CLI (`local-ai`) and launches it in a clean Terminal window.
 - **`local_ai (LLDB)` + `⌘R`** — runs the CLI inside Xcode's debug console with LLDB breakpoints.
-- **`⌘U` (any scheme)** — runs all **40 XCTest** unit & regression tests (~0.2s, no GPU model needed).
+- **`⌘U` (any scheme)** — runs all **48 XCTest** unit & regression tests (~0.2s, no GPU model needed).
 
 ## Build & Install from Terminal
 
 ```sh
 cd ~/Code/local_ai
 
-# Run all 40 tests
+# Run all 48 tests
 xcodebuild test -project local_ai.xcodeproj -scheme local_ai -destination 'platform=macOS,arch=arm64'
 
 # Build & install LocalAI.app (GUI)

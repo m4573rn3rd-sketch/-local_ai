@@ -144,7 +144,7 @@ final class ChatViewModel: ObservableObject {
     let memoryStore: MemoryStore
     let historyStore: ChatHistoryStore
     let voice = VoiceController()
-    let externalAPIs = ExternalAPISettingsStore()
+    let externalAPIs: ExternalAPISettingsStore
     let modelsDir = expandPath("~/Downloads/source/llm_modles")
     lazy var downloader: ModelDownloadManager = {
         let mgr = ModelDownloadManager(modelsDir: modelsDir)
@@ -165,10 +165,12 @@ final class ChatViewModel: ObservableObject {
     init(
         memoryStore: MemoryStore = .shared,
         historyStore: ChatHistoryStore = .shared,
+        externalAPIs: ExternalAPISettingsStore? = nil,
         autoLoadModel: Bool = true
     ) {
         self.memoryStore = memoryStore
         self.historyStore = historyStore
+        self.externalAPIs = externalAPIs ?? ExternalAPISettingsStore()
         voice.onTranscriptUpdate = { [weak self] transcript in
             self?.inputText = transcript
         }
