@@ -1,6 +1,40 @@
 import Foundation
 
-/// Formats ChatML / Qwen3.5 prompts and parses streamed `<think>` and `<tool_call>` blocks.
+/// Supported chat prompt templates auto-detected from GGUF model metadata.
+enum ChatTemplateFamily: String, Equatable {
+    case qwenChatML
+    case gemma
+    case phi4
+    case llama3
+
+    static func detect(architecture: String?, template: String?) -> ChatTemplateFamily {
+        let arch = (architecture ?? "").lowercased()
+        let tmpl = (template ?? "").lowercased()
+
+        if tmpl.contains("<start_of_turn>") || arch.contains("gemma") {
+            return .gemma
+        }
+        if tmpl.contains("<|system|>") && tmpl.contains("<|end|>") {
+            return .phi4
+        }
+        if tmpl.contains("<|start_header_id|>") {
+            return .llama3
+        }
+        if tmpl.contains("<|im_start|>") || arch.contains("qwen") {
+            return .qwenChatML
+        }
+        if arch.contains("phi") {
+            return .phi4
+        }
+        return .qwenChatML
+    }
+
+    var usesQwenThinkingPrefill: Bool {
+        self == .qwenChatML
+    }
+}
+
+/// Formats ChatML / Qwen3.5, Google Gemma, Microsoft Phi-4, and Llama 3 prompts, and parses `<think>` / `<tool_call>` blocks.
 enum QwenChatFormatter {
     static let toolInstructions = """
     If you choose to call a function ONLY reply in the following format with NO suffix:
@@ -28,6 +62,225 @@ enum QwenChatFormatter {
     """
 
     static func formatPrompt(
+        messages: [[String: Any]],
+        tools: [[String: Any]]?,
+        enableThinking: Bool,
+        family: ChatTemplateFamily = .qwenChatML
+    ) -> String {
+        switch family {
+        case .qwenChatML:
+            return formatQwenChatML(messages: messages, tools: tools, enableThinking: enableThinking)
+        case .gemma:
+            return formatGemma(messages: messages, tools: tools)
+        case .phi4:
+            return formatPhi4(messages: messages, tools: tools)
+        case .llama3:
+            return formatLlama3(messages: messages, tools: tools)
+        }
+    }
+
+    private static func buildSystemWithTools(baseSystem: String, tools: [[String: Any]]?) -> String {
+        guard let tools, !tools.isEmpty else { return baseSystem }
+        var out = "# Tools\n\nYou have access to the following functions:\n\n<tools>"
+        for tool in tools {
+            if let data = try? JSONSerialization.data(withJSONObject: tool, options: [.sortedKeys]),
+               let json = String(data: data, encoding: .utf8) {
+                out += "\n\(json)"
+            }
+        }
+        out += "\n</tools>\n\n"
+        out += toolInstructions
+        if !baseSystem.isEmpty {
+            out += "\n\n\(baseSystem)"
+        }
+        return out
+    }
+
+    private static func formatToolCallBlock(content: String, toolCalls: [[String: Any]]) -> String {
+        var out = content
+        for (tcIdx, tc) in toolCalls.enumerated() {
+            let fn = (tc["function"] as? [String: Any]) ?? tc
+            let name = (fn["name"] as? String) ?? ""
+            let rawArgs = (fn["arguments"] as? String) ?? "{}"
+            let argsDict: [String: Any]
+            if let data = rawArgs.data(using: .utf8),
+               let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                argsDict = parsed
+            } else {
+                argsDict = [:]
+            }
+
+            if tcIdx == 0 {
+                out += content.isEmpty ? "<tool_call>\n" : "\n\n<tool_call>\n"
+            } else {
+                out += "\n<tool_call>\n"
+            }
+            out += "<function=\(name)>\n"
+            for key in argsDict.keys.sorted() {
+                let value = argsDict[key]
+                let valStr: String
+                if let s = value as? String {
+                    valStr = s
+                } else if let v = value,
+                          JSONSerialization.isValidJSONObject(v),
+                          let d = try? JSONSerialization.data(withJSONObject: v, options: [.sortedKeys]),
+                          let j = String(data: d, encoding: .utf8) {
+                    valStr = j
+                } else if let v = value {
+                    valStr = String(describing: v)
+                } else {
+                    valStr = ""
+                }
+                out += "<parameter=\(key)>\n\(valStr)\n</parameter>\n"
+            }
+            out += "</function>\n</tool_call>"
+        }
+        return out
+    }
+
+    /// Official Google Gemma (Gemma 2 / 3 / 3n / 4) `<start_of_turn>` prompt format.
+    private static func formatGemma(messages: [[String: Any]], tools: [[String: Any]]?) -> String {
+        let firstIsSystem = (messages.first?["role"] as? String) == "system"
+        let baseSys = firstIsSystem
+            ? ((messages.first?["content"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            : ""
+        var pendingSystem = buildSystemWithTools(baseSystem: baseSys, tools: tools)
+
+        var out = ""
+        var idx = firstIsSystem ? 1 : 0
+        while idx < messages.count {
+            let msg = messages[idx]
+            let role = (msg["role"] as? String) ?? ""
+            let content = ((msg["content"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if role == "user" {
+                let body = pendingSystem.isEmpty ? content : "\(pendingSystem)\n\n\(content)"
+                pendingSystem = ""
+                out += "<start_of_turn>user\n\(body)<end_of_turn>\n"
+                idx += 1
+            } else if role == "assistant" {
+                let body: String
+                if let toolCalls = msg["tool_calls"] as? [[String: Any]], !toolCalls.isEmpty {
+                    body = formatToolCallBlock(content: content, toolCalls: toolCalls)
+                } else {
+                    body = content
+                }
+                out += "<start_of_turn>model\n\(body)<end_of_turn>\n"
+                idx += 1
+            } else if role == "tool" {
+                var toolBody = ""
+                while idx < messages.count, (messages[idx]["role"] as? String) == "tool" {
+                    let tc = ((messages[idx]["content"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    toolBody += "<tool_response>\n\(tc)\n</tool_response>\n"
+                    idx += 1
+                }
+                out += "<start_of_turn>user\n\(toolBody.trimmingCharacters(in: .whitespacesAndNewlines))<end_of_turn>\n"
+            } else {
+                idx += 1
+            }
+        }
+        if !pendingSystem.isEmpty {
+            out += "<start_of_turn>user\n\(pendingSystem)<end_of_turn>\n"
+        }
+        out += "<start_of_turn>model\n"
+        return out
+    }
+
+    /// Official Microsoft Phi-4-mini Instruct `<|system|>` / `<|user|>` / `<|assistant|>` / `<|end|>` format.
+    private static func formatPhi4(messages: [[String: Any]], tools: [[String: Any]]?) -> String {
+        let firstIsSystem = (messages.first?["role"] as? String) == "system"
+        let baseSys = firstIsSystem
+            ? ((messages.first?["content"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            : ""
+        let fullSys = buildSystemWithTools(baseSystem: baseSys, tools: tools)
+
+        var out = ""
+        if !fullSys.isEmpty {
+            out += "<|system|>\n\(fullSys)<|end|>\n"
+        }
+
+        var idx = firstIsSystem ? 1 : 0
+        while idx < messages.count {
+            let msg = messages[idx]
+            let role = (msg["role"] as? String) ?? ""
+            let content = ((msg["content"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if role == "user" {
+                out += "<|user|>\n\(content)<|end|>\n"
+                idx += 1
+            } else if role == "assistant" {
+                let body: String
+                if let toolCalls = msg["tool_calls"] as? [[String: Any]], !toolCalls.isEmpty {
+                    body = formatToolCallBlock(content: content, toolCalls: toolCalls)
+                } else {
+                    body = content
+                }
+                out += "<|assistant|>\n\(body)<|end|>\n"
+                idx += 1
+            } else if role == "tool" {
+                var toolBody = ""
+                while idx < messages.count, (messages[idx]["role"] as? String) == "tool" {
+                    let tc = ((messages[idx]["content"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    toolBody += "<tool_response>\n\(tc)\n</tool_response>\n"
+                    idx += 1
+                }
+                out += "<|user|>\n\(toolBody.trimmingCharacters(in: .whitespacesAndNewlines))<|end|>\n"
+            } else {
+                idx += 1
+            }
+        }
+        out += "<|assistant|>\n"
+        return out
+    }
+
+    /// Official Llama 3 / 3.2 `<|start_header_id|>` format.
+    private static func formatLlama3(messages: [[String: Any]], tools: [[String: Any]]?) -> String {
+        let firstIsSystem = (messages.first?["role"] as? String) == "system"
+        let baseSys = firstIsSystem
+            ? ((messages.first?["content"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            : ""
+        let fullSys = buildSystemWithTools(baseSystem: baseSys, tools: tools)
+
+        var out = ""
+        if !fullSys.isEmpty {
+            out += "<|start_header_id|>system<|end_header_id|>\n\n\(fullSys)<|eot_id|>"
+        }
+
+        var idx = firstIsSystem ? 1 : 0
+        while idx < messages.count {
+            let msg = messages[idx]
+            let role = (msg["role"] as? String) ?? ""
+            let content = ((msg["content"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if role == "user" {
+                out += "<|start_header_id|>user<|end_header_id|>\n\n\(content)<|eot_id|>"
+                idx += 1
+            } else if role == "assistant" {
+                let body: String
+                if let toolCalls = msg["tool_calls"] as? [[String: Any]], !toolCalls.isEmpty {
+                    body = formatToolCallBlock(content: content, toolCalls: toolCalls)
+                } else {
+                    body = content
+                }
+                out += "<|start_header_id|>assistant<|end_header_id|>\n\n\(body)<|eot_id|>"
+                idx += 1
+            } else if role == "tool" {
+                var toolBody = ""
+                while idx < messages.count, (messages[idx]["role"] as? String) == "tool" {
+                    let tc = ((messages[idx]["content"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    toolBody += "<tool_response>\n\(tc)\n</tool_response>\n"
+                    idx += 1
+                }
+                out += "<|start_header_id|>user<|end_header_id|>\n\n\(toolBody.trimmingCharacters(in: .whitespacesAndNewlines))<|eot_id|>"
+            } else {
+                idx += 1
+            }
+        }
+        out += "<|start_header_id|>assistant<|end_header_id|>\n\n"
+        return out
+    }
+
+    private static func formatQwenChatML(
         messages: [[String: Any]],
         tools: [[String: Any]]?,
         enableThinking: Bool

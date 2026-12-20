@@ -31,6 +31,7 @@ actor NativeLlamaActor {
     private var cachedTokens: [llama_token] = []
     private let ctxSize: Int32
     private let batchSize: Int32 = 512
+    private let templateFamily: ChatTemplateFamily
 
     private static var backendInitialized = false
     private static let initLock = NSLock()
@@ -104,6 +105,14 @@ actor NativeLlamaActor {
         self.vocab = loadedVocab
         self.batch = loadedBatch
         self.ctxSize = Int32(llama_n_ctx(loadedContext))
+
+        // Auto-detect chat template family (Qwen/ChatML, Google Gemma, Microsoft Phi-4, Llama 3) from GGUF metadata
+        var archBuf = [CChar](repeating: 0, count: 128)
+        let archLen = llama_model_meta_val_str(loadedModel, "general.architecture", &archBuf, archBuf.count)
+        let archStr = archLen > 0 ? String(cString: archBuf) : nil
+        let tmplPtr = llama_model_chat_template(loadedModel, nil)
+        let tmplStr = tmplPtr.map { String(cString: $0) }
+        self.templateFamily = ChatTemplateFamily.detect(architecture: archStr, template: tmplStr)
     }
 
     deinit {
@@ -137,7 +146,8 @@ actor NativeLlamaActor {
         let prompt = QwenChatFormatter.formatPrompt(
             messages: messages,
             tools: tools,
-            enableThinking: enableThinking
+            enableThinking: enableThinking,
+            family: templateFamily
         )
         let promptTokens = tokenize(text: prompt, addSpecial: true, parseSpecial: true)
         guard !promptTokens.isEmpty else {
@@ -222,7 +232,7 @@ actor NativeLlamaActor {
             llama_sampler_chain_add(sampler, llama_sampler_init_dist(UInt32.random(in: 0..<UInt32.max)))
         }
 
-        let splitter = StreamTagSplitter(startsInThinking: enableThinking)
+        let splitter = StreamTagSplitter(startsInThinking: templateFamily.usesQwenThinkingPrefill && enableThinking)
         var pendingUTF8: [UInt8] = []
         var generatedCount = 0
         var interrupted = false

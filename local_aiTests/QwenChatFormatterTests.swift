@@ -95,4 +95,33 @@ final class QwenChatFormatterTests: XCTestCase {
         XCTAssertEqual(streamedContent, "Hello there!")
         XCTAssertTrue(splitter.fullResponse.contains("<tool_call>"))
     }
+
+    func testChatTemplateFamilyAutoDetection() {
+        XCTAssertEqual(ChatTemplateFamily.detect(architecture: "gemma3n", template: nil), .gemma)
+        XCTAssertEqual(ChatTemplateFamily.detect(architecture: "llama", template: "<start_of_turn>user"), .gemma)
+        XCTAssertEqual(ChatTemplateFamily.detect(architecture: "phi3", template: "<|system|>hi<|end|>"), .phi4)
+        XCTAssertEqual(ChatTemplateFamily.detect(architecture: "llama", template: "<|start_header_id|>user<|end_header_id|>"), .llama3)
+        XCTAssertEqual(ChatTemplateFamily.detect(architecture: "qwen35", template: "<|im_start|>user"), .qwenChatML)
+    }
+
+    func testFormatsGemmaPhi4AndLlama3Prompts() {
+        let msgs: [[String: Any]] = [
+            ["role": "system", "content": "Be brief."],
+            ["role": "user", "content": "Hello"]
+        ]
+
+        let gemma = QwenChatFormatter.formatPrompt(messages: msgs, tools: nil, enableThinking: true, family: .gemma)
+        XCTAssertTrue(gemma.contains("<start_of_turn>user\nBe brief.\n\nHello<end_of_turn>\n"))
+        XCTAssertTrue(gemma.hasSuffix("<start_of_turn>model\n"))
+        XCTAssertFalse(gemma.contains("<think>"))
+
+        let phi4 = QwenChatFormatter.formatPrompt(messages: msgs, tools: nil, enableThinking: true, family: .phi4)
+        XCTAssertTrue(phi4.contains("<|system|>\nBe brief.<|end|>\n"))
+        XCTAssertTrue(phi4.contains("<|user|>\nHello<|end|>\n"))
+        XCTAssertTrue(phi4.hasSuffix("<|assistant|>\n"))
+
+        let llama3 = QwenChatFormatter.formatPrompt(messages: msgs, tools: nil, enableThinking: false, family: .llama3)
+        XCTAssertTrue(llama3.contains("<|start_header_id|>system<|end_header_id|>\n\nBe brief.<|eot_id|>"))
+        XCTAssertTrue(llama3.hasSuffix("<|start_header_id|>assistant<|end_header_id|>\n\n"))
+    }
 }
