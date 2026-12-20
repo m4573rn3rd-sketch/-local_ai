@@ -8,6 +8,6 @@
 		<true/>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Local AI connects to external MCP servers and AI hosts on your local network (such as a Raspberry Pi or LAN server).</string>
+	<string>Local AI connects to external MCP servers and AI hosts on your local network.</string>
 </dict>
 </plist>

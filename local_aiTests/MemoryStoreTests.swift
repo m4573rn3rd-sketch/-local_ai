@@ -525,36 +525,36 @@ final class MemoryStoreTests: XCTestCase {
     func testMCPSettingsStoreAndEndpointNormalization() throws {
         let storeURL = tempDir.appendingPathComponent("mcp_servers.json")
         let store = MCPSettingsStore(storageURL: storeURL)
-        let added = store.addServer(name: "Parvus Pi", url: "http://192.168.1.205:8090/mcp", modelName: "qwen2.5:0.5b")
+        let added = store.addServer(name: "MCP Server", url: "http://192.168.1.50:8090/mcp", modelName: "qwen2.5:0.5b")
 
         let attrs = try FileManager.default.attributesOfItem(atPath: storeURL.path)
         XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
 
         let reloaded = MCPSettingsStore(storageURL: storeURL)
         XCTAssertEqual(reloaded.servers.count, 1)
-        XCTAssertEqual(reloaded.server(for: added.id)?.name, "Parvus Pi")
+        XCTAssertEqual(reloaded.server(for: added.id)?.name, "MCP Server")
         XCTAssertEqual(reloaded.server(for: added.id)?.modelName, "qwen2.5:0.5b")
 
-        let ep1 = try XCTUnwrap(MCPClient.normalizeEndpoints(from: "http://192.168.1.205:8090/mcp"))
-        XCTAssertEqual(ep1.mcpURL.absoluteString, "http://192.168.1.205:8090/mcp")
-        XCTAssertEqual(ep1.baseURL.absoluteString, "http://192.168.1.205:8090")
+        let ep1 = try XCTUnwrap(MCPClient.normalizeEndpoints(from: "http://192.168.1.50:8090/mcp"))
+        XCTAssertEqual(ep1.mcpURL.absoluteString, "http://192.168.1.50:8090/mcp")
+        XCTAssertEqual(ep1.baseURL.absoluteString, "http://192.168.1.50:8090")
 
-        let ep2 = try XCTUnwrap(MCPClient.normalizeEndpoints(from: "http://192.168.1.205:8090"))
-        XCTAssertEqual(ep2.mcpURL.absoluteString, "http://192.168.1.205:8090/mcp")
-        XCTAssertEqual(ep2.baseURL.absoluteString, "http://192.168.1.205:8090")
+        let ep2 = try XCTUnwrap(MCPClient.normalizeEndpoints(from: "http://192.168.1.50:8090"))
+        XCTAssertEqual(ep2.mcpURL.absoluteString, "http://192.168.1.50:8090/mcp")
+        XCTAssertEqual(ep2.baseURL.absoluteString, "http://192.168.1.50:8090")
 
         let rpc = MCPClient.buildJSONRPCRequest(id: 7, method: "tools/list")
         XCTAssertEqual(rpc["jsonrpc"] as? String, "2.0")
         XCTAssertEqual(rpc["method"] as? String, "tools/list")
 
-        XCTAssertTrue(MCPClient.isLocalNetworkHost("192.168.1.205"))
-        XCTAssertTrue(MCPClient.isLocalNetworkHost("parvus.local"))
+        XCTAssertTrue(MCPClient.isLocalNetworkHost("192.168.1.50"))
+        XCTAssertTrue(MCPClient.isLocalNetworkHost("mcp.local"))
         XCTAssertFalse(MCPClient.isLocalNetworkHost("api.openai.com"))
 
         let blocked = NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet, userInfo: [NSLocalizedDescriptionKey: "The Internet connection appears to be offline."])
         let friendly = MCPClient.friendlyNetworkError(blocked, url: ep1.mcpURL)
         XCTAssertTrue(friendly.localizedDescription.contains("Local Network"))
-        XCTAssertTrue(friendly.localizedDescription.contains("192.168.1.205"))
+        XCTAssertTrue(friendly.localizedDescription.contains("192.168.1.50"))
 
         reloaded.deleteServer(id: added.id)
         XCTAssertTrue(reloaded.servers.isEmpty)

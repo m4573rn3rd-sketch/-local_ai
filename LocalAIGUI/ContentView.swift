@@ -1169,7 +1169,7 @@ struct SettingsSheetView: View {
                     // 4. External MCP Servers
                     GroupBox("External MCP Servers (Model Context Protocol)") {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("Connect to an external MCP server (for example a Raspberry Pi or LAN server like http://192.168.1.205:8090/mcp) to chat with the model it serves and inspect its MCP tools.")
+                            Text("Connect to an external MCP server (for example http://localhost:8090/mcp or a LAN/remote MCP URL) to chat with the model it serves and inspect its MCP tools.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
 
@@ -1267,10 +1267,10 @@ struct SettingsSheetView: View {
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(.secondary)
                                 HStack(spacing: 8) {
-                                    TextField("Name (e.g. Parvus Pi MCP)", text: $newMCPName)
+                                    TextField("Name (e.g. MCP Server)", text: $newMCPName)
                                         .textFieldStyle(.roundedBorder)
                                         .frame(width: 170)
-                                    TextField("http://192.168.1.205:8090/mcp", text: $newMCPURL)
+                                    TextField("http://host:8090/mcp", text: $newMCPURL)
                                         .textFieldStyle(.roundedBorder)
                                         .font(.caption.monospaced())
                                 }

@@ -338,7 +338,7 @@ private enum ScreenshotExporter {
         apiStore.claudeModel = "claude-sonnet-4-20250514"
 
         let demoMCP = MCPSettingsStore(storageURL: tempRoot.appendingPathComponent("mcp_servers.json"))
-        _ = demoMCP.addServer(name: "Parvus Raspberry Pi MCP", url: "http://192.168.1.205:8090/mcp", modelName: "qwen2.5:0.5b")
+        _ = demoMCP.addServer(name: "MCP Server", url: "http://mcp-host.local:8090/mcp", modelName: "qwen2.5:0.5b")
 
         let vm = ChatViewModel(
             memoryStore: memStore,
