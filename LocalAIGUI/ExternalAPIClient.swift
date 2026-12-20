@@ -33,7 +33,7 @@ enum ExternalAPIProvider: String, CaseIterable, Identifiable, Codable, Hashable 
 
     var suggestedModels: [String] {
         switch self {
-        case .gemini: return ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
+        case .gemini: return ["gemini-2.5-flash", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.1-flash-lite"]
         case .openai: return ["gpt-4o-mini", "gpt-4o", "o4-mini"]
         case .claude: return ["claude-sonnet-4-20250514", "claude-3-7-sonnet-latest", "claude-3-5-haiku-latest"]
         }
@@ -55,7 +55,8 @@ enum ExternalAPIProvider: String, CaseIterable, Identifiable, Codable, Hashable 
     func supportsThinkingControl(for model: String) -> Bool {
         switch self {
         case .gemini:
-            return model.lowercased().contains("2.5")
+            let lower = model.lowercased()
+            return lower.contains("2.5") || lower.contains("3.")
         case .openai:
             let lower = model.lowercased()
             return lower.hasPrefix("o1") || lower.hasPrefix("o3") || lower.hasPrefix("o4")
