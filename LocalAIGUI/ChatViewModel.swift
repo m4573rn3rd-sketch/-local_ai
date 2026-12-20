@@ -43,11 +43,19 @@ final class ChatViewModel: ObservableObject {
     }
     @Published var memoryFiles: [MemoryFileInfo] = []
     @Published var showMemorySheet: Bool = false
+    @Published var showSettingsSheet: Bool = false
     @Published var temperature: Double = 0.7
     @Published var pendingApproval: PendingToolApproval?
 
     let memoryStore: MemoryStore
-    private let modelsDir = expandPath("~/Downloads/source/llm_modles")
+    let modelsDir = expandPath("~/Downloads/source/llm_modles")
+    lazy var downloader: ModelDownloadManager = {
+        let mgr = ModelDownloadManager(modelsDir: modelsDir)
+        mgr.onModelsChanged = { [weak self] in
+            self?.refreshModels()
+        }
+        return mgr
+    }()
     private let baseSystemPrompt = "You are a helpful, concise, and accurate local AI assistant."
     private var engine: NativeLlamaActor?
     private var apiMessages: [[String: Any]] = []
@@ -130,11 +138,27 @@ final class ChatViewModel: ObservableObject {
         }
     }
 
+    func openModelsFolderInFinder() {
+        try? FileManager.default.createDirectory(at: modelsDir, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(modelsDir)
+    }
+
+    func shutdownForTermination() {
+        stopGenerating()
+        let old = engine
+        engine = nil
+        old?.releaseResourcesSync()
+        NativeLlamaActor.shutdownBackend()
+    }
+
     func loadModel(url: URL) {
         stopGenerating()
         isLoadingModel = true
         modelStatus = "Loading \(url.lastPathComponent) on Metal…"
+        // Explicitly release the previous Metal model before allocating the next one (vital on 8 GB RAM!)
+        let previousEngine = engine
         engine = nil
+        previousEngine?.releaseResourcesSync()
 
         Task.detached(priority: .userInitiated) {
             do {
@@ -142,6 +166,7 @@ final class ChatViewModel: ObservableObject {
                 let desc = await loaded.modelDescription()
                 await MainActor.run {
                     self.engine = loaded
+                    self.selectedModelURL = url
                     self.isLoadingModel = false
                     self.modelStatus = "\(url.lastPathComponent) (\(desc)) — Metal ready"
                 }

@@ -57,6 +57,14 @@ struct ContentView: View {
                 .help("View, create & edit Markdown (.md) memory files (⌘M)")
 
                 Button {
+                    viewModel.refreshModels()
+                    viewModel.showSettingsSheet = true
+                } label: {
+                    Label("Settings", systemImage: "gearshape")
+                }
+                .help("Settings & Download GGUF Models (⌘,)")
+
+                Button {
                     viewModel.clearConversation()
                 } label: {
                     Label("Clear", systemImage: "trash")
@@ -66,6 +74,9 @@ struct ContentView: View {
         }
         .sheet(isPresented: $viewModel.showMemorySheet) {
             MemoryManagerSheet(viewModel: viewModel)
+        }
+        .sheet(isPresented: $viewModel.showSettingsSheet) {
+            SettingsSheetView(viewModel: viewModel, downloader: viewModel.downloader)
         }
         .sheet(item: $viewModel.pendingApproval) { approval in
             ToolApprovalSheet(
@@ -568,5 +579,227 @@ struct MemoryManagerSheet: View {
         } catch {
             feedbackMessage = error.localizedDescription
         }
+    }
+}
+
+struct SettingsSheetView: View {
+    @ObservedObject var viewModel: ChatViewModel
+    @ObservedObject var downloader: ModelDownloadManager
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var customURLText: String = ""
+    @State private var statusMessage: String = ""
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Header
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Local AI Settings & Models")
+                        .font(.title3.weight(.semibold))
+                    Text("Download Apple Silicon–ready .gguf models and customize chat behavior.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button {
+                    viewModel.openModelsFolderInFinder()
+                } label: {
+                    Label("Models Folder", systemImage: "folder")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(16)
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    // 1. General Settings
+                    GroupBox("Chat & Memory Settings") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 10) {
+                                Text("Temperature")
+                                    .font(.subheadline)
+                                    .frame(width: 96, alignment: .leading)
+                                Slider(value: $viewModel.temperature, in: 0.0...2.0, step: 0.05)
+                                Text(String(format: "%.2f", viewModel.temperature))
+                                    .font(.caption.monospacedDigit())
+                                    .frame(width: 38, alignment: .trailing)
+                            }
+
+                            Toggle("Enable Thinking / Reasoning Mode (Qwen3.5)", isOn: $viewModel.enableThinking)
+                            Toggle("Enable Local Tool-Calling", isOn: $viewModel.enableTools)
+                            Toggle("Auto-approve AI Markdown (.md) Memory Saves", isOn: $viewModel.autoApproveMemory)
+                        }
+                        .padding(6)
+                    }
+
+                    // 2. Curated Model Catalog Downloader
+                    GroupBox("Download GGUF Models (Saved to ~/Downloads/source/llm_modles)") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            if let err = downloader.lastError {
+                                Label(err, systemImage: "exclamationmark.triangle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.red)
+                            } else if !statusMessage.isEmpty {
+                                Label(statusMessage, systemImage: "checkmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.green)
+                            }
+
+                            ForEach(DownloadableModel.catalog) { item in
+                                ModelCatalogRow(
+                                    item: item,
+                                    isInstalled: downloader.isInstalled(filename: item.filename),
+                                    isActive: viewModel.selectedModelURL?.lastPathComponent == item.filename,
+                                    activeDownload: downloader.activeDownloads[item.filename],
+                                    onDownload: {
+                                        statusMessage = ""
+                                        downloader.startDownload(model: item)
+                                    },
+                                    onCancel: {
+                                        downloader.cancelDownload(filename: item.filename)
+                                    },
+                                    onUse: {
+                                        let url = viewModel.modelsDir.appendingPathComponent(item.filename)
+                                        viewModel.refreshModels()
+                                        viewModel.loadModel(url: url)
+                                        statusMessage = "Loading \(item.name)…"
+                                    },
+                                    onDelete: {
+                                        do {
+                                            if viewModel.selectedModelURL?.lastPathComponent == item.filename {
+                                                viewModel.stopGenerating()
+                                            }
+                                            try downloader.deleteModel(filename: item.filename)
+                                            statusMessage = "Deleted \(item.filename)"
+                                        } catch {
+                                            downloader.lastError = error.localizedDescription
+                                        }
+                                    }
+                                )
+                            }
+
+                            Divider().padding(.vertical, 4)
+
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Download Custom .gguf URL (Hugging Face direct link)")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                HStack(spacing: 8) {
+                                    TextField("https://huggingface.co/.../model-Q4_K_M.gguf", text: $customURLText)
+                                        .textFieldStyle(.roundedBorder)
+                                    Button("Download") {
+                                        statusMessage = ""
+                                        downloader.startCustomDownload(urlString: customURLText)
+                                        customURLText = ""
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                    .disabled(customURLText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                }
+                            }
+                        }
+                        .padding(6)
+                    }
+                }
+                .padding(16)
+            }
+        }
+        .frame(width: 680, height: 580)
+        .onChange(of: downloader.lastCompletedFilename) {
+            if let done = downloader.lastCompletedFilename {
+                statusMessage = "Downloaded \(done) — ready to use!"
+                viewModel.refreshModels()
+            }
+        }
+    }
+}
+
+private struct ModelCatalogRow: View {
+    let item: DownloadableModel
+    let isInstalled: Bool
+    let isActive: Bool
+    let activeDownload: ActiveModelDownload?
+    let onDownload: () -> Void
+    let onCancel: () -> Void
+    let onUse: () -> Void
+    let onDelete: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(item.name)
+                            .font(.subheadline.weight(.semibold))
+                        Text(item.sizeLabel)
+                            .font(.caption2.monospacedDigit())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(Color.secondary.opacity(0.18))
+                            .clipShape(Capsule())
+                        if isActive {
+                            Text("Active")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.green)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(Color.green.opacity(0.15))
+                                .clipShape(Capsule())
+                        }
+                    }
+                    Text(item.description)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                if activeDownload != nil {
+                    Button("Cancel", role: .destructive, action: onCancel)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                } else if isInstalled {
+                    HStack(spacing: 6) {
+                        if !isActive {
+                            Button("Use Model", action: onUse)
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                        }
+                        Button(role: .destructive, action: onDelete) {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(isActive)
+                        .help(isActive ? "Switch to another model before deleting" : "Delete \(item.filename)")
+                    }
+                } else {
+                    Button(action: onDownload) {
+                        Label("Download", systemImage: "arrow.down.circle")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+            }
+
+            if let dl = activeDownload {
+                VStack(alignment: .leading, spacing: 3) {
+                    ProgressView(value: dl.fraction)
+                    Text(dl.progressLabel)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(10)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 }

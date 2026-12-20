@@ -1,8 +1,17 @@
 import AppKit
 import SwiftUI
 
+final class LocalAIAppDelegate: NSObject, NSApplicationDelegate {
+    var onWillTerminate: (() -> Void)?
+
+    func applicationWillTerminate(_ notification: Notification) {
+        onWillTerminate?()
+    }
+}
+
 @main
 struct LocalAIGUIApp: App {
+    @NSApplicationDelegateAdaptor(LocalAIAppDelegate.self) private var appDelegate
     @StateObject private var viewModel = ChatViewModel()
 
     init() {
@@ -19,9 +28,17 @@ struct LocalAIGUIApp: App {
     var body: some Scene {
         WindowGroup("Local AI") {
             ContentView(viewModel: viewModel)
-                .frame(minWidth: 640, minHeight: 480)
+                .frame(minWidth: 680, minHeight: 480)
+                .onAppear {
+                    let vm = viewModel
+                    appDelegate.onWillTerminate = {
+                        MainActor.assumeIsolated {
+                            vm.shutdownForTermination()
+                        }
+                    }
+                }
         }
-        .defaultSize(width: 820, height: 640)
+        .defaultSize(width: 860, height: 640)
         .commands {
             CommandGroup(replacing: .appInfo) {
                 Button("About \(AppMetadata.appName)") {
@@ -39,6 +56,14 @@ struct LocalAIGUIApp: App {
                         .init(rawValue: "Copyright"): AppMetadata.copyright
                     ])
                 }
+            }
+
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings & Model Downloads…") {
+                    viewModel.refreshModels()
+                    viewModel.showSettingsSheet = true
+                }
+                .keyboardShortcut(",", modifiers: .command)
             }
 
             CommandGroup(after: .newItem) {

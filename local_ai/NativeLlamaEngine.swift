@@ -24,10 +24,12 @@ struct StreamCallbacks: Sendable {
 
 /// In-process Swift wrapper over `llama.cpp` (`llama.xcframework`) with Metal acceleration.
 actor NativeLlamaActor {
-    private var model: OpaquePointer
-    private var context: OpaquePointer
-    private var vocab: OpaquePointer
-    private var batch: OpaquePointer
+    private let resourceLock = NSLock()
+    private nonisolated(unsafe) var model: OpaquePointer?
+    private nonisolated(unsafe) var context: OpaquePointer?
+    private nonisolated(unsafe) var vocab: OpaquePointer?
+    private nonisolated(unsafe) var batch: OpaquePointer?
+    private nonisolated(unsafe) var isClosed = false
     private var cachedTokens: [llama_token] = []
     private let ctxSize: Int32
     private let batchSize: Int32 = 512
@@ -35,6 +37,15 @@ actor NativeLlamaActor {
 
     private static var backendInitialized = false
     private static let initLock = NSLock()
+
+    static func shutdownBackend() {
+        initLock.lock()
+        defer { initLock.unlock() }
+        if backendInitialized {
+            llama_backend_free()
+            backendInitialized = false
+        }
+    }
 
     static func configureLogging(verbose: Bool) {
         if verbose {
@@ -115,22 +126,47 @@ actor NativeLlamaActor {
         self.templateFamily = ChatTemplateFamily.detect(architecture: archStr, template: tmplStr)
     }
 
+    /// Safely frees the llama batch, context, and model (and Metal residency sets) synchronously.
+    /// Must be called before `exit()` / app termination to prevent `ggml_metal_rsets_free` abort.
+    nonisolated func releaseResourcesSync() {
+        resourceLock.lock()
+        defer { resourceLock.unlock() }
+        guard !isClosed else { return }
+        isClosed = true
+        if let b = batch {
+            llama_batch_ext_free(b)
+            batch = nil
+        }
+        if let c = context {
+            llama_free(c)
+            context = nil
+        }
+        if let m = model {
+            llama_model_free(m)
+            model = nil
+        }
+        vocab = nil
+    }
+
     deinit {
-        llama_batch_ext_free(batch)
-        llama_free(context)
-        llama_model_free(model)
+        releaseResourcesSync()
     }
 
     func resetCache() {
         cachedTokens.removeAll()
-        if let mem = llama_get_memory(context) {
+        resourceLock.lock()
+        defer { resourceLock.unlock() }
+        if let ctx = context, let mem = llama_get_memory(ctx) {
             llama_memory_clear(mem, true)
         }
     }
 
     func modelDescription() -> String {
+        resourceLock.lock()
+        defer { resourceLock.unlock() }
+        guard let m = model else { return "Unloaded" }
         var buf = [CChar](repeating: 0, count: 256)
-        let n = llama_model_desc(model, &buf, buf.count)
+        let n = llama_model_desc(m, &buf, buf.count)
         guard n > 0 else { return "GGUF Model" }
         return String(cString: buf)
     }
@@ -143,13 +179,18 @@ actor NativeLlamaActor {
         enableThinking: Bool,
         callbacks: StreamCallbacks
     ) throws -> (content: String, thinking: String, toolCalls: [ToolCallItem], timings: [String: Any], interrupted: Bool) {
+        resourceLock.lock()
+        defer { resourceLock.unlock() }
+        guard !isClosed, let context, let vocab, let batch else {
+            return ("", "", [], [:], true)
+        }
         let prompt = QwenChatFormatter.formatPrompt(
             messages: messages,
             tools: tools,
             enableThinking: enableThinking,
             family: templateFamily
         )
-        let promptTokens = tokenize(text: prompt, addSpecial: true, parseSpecial: true)
+        let promptTokens = tokenize(text: prompt, vocab: vocab, addSpecial: true, parseSpecial: true)
         guard !promptTokens.isEmpty else {
             throw NSError(domain: "NativeLlamaEngine", code: 4, userInfo: [NSLocalizedDescriptionKey: "Prompt tokenized to 0 tokens."])
         }
@@ -202,7 +243,8 @@ actor NativeLlamaActor {
             }
             let rc = llama_process(context, LLAMA_PROCESS_TYPE_DECODE, batch)
             guard rc == 0 else {
-                resetCache()
+                cachedTokens.removeAll()
+                if let mem = llama_get_memory(context) { llama_memory_clear(mem, true) }
                 throw NSError(
                     domain: "NativeLlamaEngine",
                     code: Int(rc),
@@ -252,7 +294,7 @@ actor NativeLlamaActor {
             }
 
             generatedCount += 1
-            let pieceBytes = tokenToBytes(token: token)
+            let pieceBytes = tokenToBytes(token: token, vocab: vocab)
             pendingUTF8.append(contentsOf: pieceBytes)
 
             if let decoded = decodeValidUTF8(&pendingUTF8), !decoded.isEmpty {
@@ -275,7 +317,8 @@ actor NativeLlamaActor {
 
             let rc = llama_process(context, LLAMA_PROCESS_TYPE_DECODE, batch)
             if rc != 0 {
-                resetCache()
+                cachedTokens.removeAll()
+                if let mem = llama_get_memory(context) { llama_memory_clear(mem, true) }
                 throw NSError(
                     domain: "NativeLlamaEngine",
                     code: Int(rc),
@@ -314,7 +357,7 @@ actor NativeLlamaActor {
         return (visibleText, splitter.fullThinking.trimmingCharacters(in: .whitespacesAndNewlines), toolCalls, timings, interrupted)
     }
 
-    private func tokenize(text: String, addSpecial: Bool, parseSpecial: Bool) -> [llama_token] {
+    private func tokenize(text: String, vocab: OpaquePointer, addSpecial: Bool, parseSpecial: Bool) -> [llama_token] {
         let utf8Count = Int32(text.utf8.count)
         let capacity = Int(utf8Count) + 16
         var tokens = [llama_token](repeating: 0, count: capacity)
@@ -332,7 +375,7 @@ actor NativeLlamaActor {
         return Array(tokens.prefix(Int(count)))
     }
 
-    private func tokenToBytes(token: llama_token) -> [UInt8] {
+    private func tokenToBytes(token: llama_token, vocab: OpaquePointer) -> [UInt8] {
         var buf = [CChar](repeating: 0, count: 32)
         var n = llama_token_to_piece(vocab, token, &buf, Int32(buf.count), 0, false)
         if n < 0 {

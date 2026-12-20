@@ -121,11 +121,18 @@ struct LocalAI {
             singleShotPrompt = pipedInput
         }
 
+        var nativeEngine: NativeLlamaActor?
         let signals = SignalController()
-        signals.install(onTerminate: {})
+        signals.install(onTerminate: {
+            nativeEngine?.releaseResourcesSync()
+            NativeLlamaActor.shutdownBackend()
+        })
+        defer {
+            nativeEngine?.releaseResourcesSync()
+            NativeLlamaActor.shutdownBackend()
+        }
 
         let backend: ChatBackend
-        var nativeEngine: NativeLlamaActor?
         let modelLabel: String
         let modeNote: String
 
