@@ -75,8 +75,84 @@ struct PendingToolApproval: Identifiable {
     let continuation: CheckedContinuation<LocalTools.ConfirmationDecision, Never>
 }
 
+/// Coordinates local Apple Silicon Metal `NativeLlamaActor` residency across multiple open macOS windows.
+/// - Windows selecting the same `.gguf` safely share the loaded Metal actor (0 duplicate RAM).
+/// - Switching one window to Cloud/MCP/Media never unloads a local Metal model still in use by another window.
+/// - Loading a different local `.gguf` unloads the old one first so 8 GB unified-memory Macs never OOM.
+@MainActor
+final class SharedLocalMetalPool {
+    static let shared = SharedLocalMetalPool()
+
+    private(set) var currentEngine: NativeLlamaActor?
+    private(set) var currentURL: URL?
+    private(set) var currentCtxSize: Int = 0
+    private(set) var currentDesc: String = ""
+    private var activeWindowIDs: Set<UUID> = []
+
+    func acquire(url: URL, ctxSize: Int, windowID: UUID) async throws -> (engine: NativeLlamaActor, desc: String) {
+        if let existing = currentEngine, currentURL == url, currentCtxSize == ctxSize {
+            activeWindowIDs.insert(windowID)
+            return (existing, currentDesc)
+        }
+
+        // Unload prior local model off the main thread before allocating another GGUF in unified memory
+        if let previous = currentEngine {
+            currentEngine = nil
+            currentURL = nil
+            currentCtxSize = 0
+            currentDesc = ""
+            activeWindowIDs.removeAll()
+            previous.requestAbort()
+            await Task.detached(priority: .userInitiated) {
+                previous.releaseResourcesSync()
+            }.value
+            try? await Task.sleep(nanoseconds: 80_000_000)
+        }
+
+        let (loaded, desc) = try await Task.detached(priority: .userInitiated) {
+            let actor = try NativeLlamaActor(modelPath: url, ctxSize: ctxSize, gpuLayers: 99, verbose: false)
+            let d = await actor.modelDescription()
+            return (actor, d)
+        }.value
+
+        currentEngine = loaded
+        currentURL = url
+        currentCtxSize = ctxSize
+        currentDesc = desc
+        activeWindowIDs = [windowID]
+        return (loaded, desc)
+    }
+
+    func releaseReference(windowID: UUID) async {
+        activeWindowIDs.remove(windowID)
+        guard activeWindowIDs.isEmpty, let old = currentEngine else { return }
+        currentEngine = nil
+        currentURL = nil
+        currentCtxSize = 0
+        currentDesc = ""
+        await Task.detached(priority: .userInitiated) {
+            old.releaseResourcesSync()
+        }.value
+    }
+
+    func shutdownAll() {
+        activeWindowIDs.removeAll()
+        if let old = currentEngine {
+            currentEngine = nil
+            currentURL = nil
+            currentCtxSize = 0
+            currentDesc = ""
+            old.requestAbort()
+            old.releaseResourcesSync()
+        }
+        NativeLlamaActor.shutdownBackend()
+    }
+}
+
 @MainActor
 final class ChatViewModel: ObservableObject {
+    let windowID = UUID()
+    let isSecondaryWindow: Bool
     @Published var messages: [ChatMessageItem] = []
     @Published var inputText: String = ""
     @Published var pendingAttachments: [ChatAttachment] = []
@@ -239,8 +315,10 @@ final class ChatViewModel: ObservableObject {
         historyStore: ChatHistoryStore = .shared,
         externalAPIs: ExternalAPISettingsStore? = nil,
         mcpStore: MCPSettingsStore? = nil,
-        autoLoadModel: Bool = true
+        autoLoadModel: Bool = true,
+        isSecondaryWindow: Bool = false
     ) {
+        self.isSecondaryWindow = isSecondaryWindow
         self.memoryStore = memoryStore
         self.historyStore = historyStore
         self.workspaceStore = WorkspaceStateStore(directory: historyStore.directory)
@@ -259,8 +337,9 @@ final class ChatViewModel: ObservableObject {
         applyAppearance()
         refreshModels()
 
-        // Restore where the user was last working (folder, panels, cwd, active session, sub-chat, draft, model)
-        let restoredSelection = restoreLastWorkspaceState()
+        // Only the primary window restores the last active conversation & workspace state;
+        // secondary windows (File → New Window / ⌘N) start fresh and completely independent!
+        let restoredSelection: ModelSelection? = isSecondaryWindow ? nil : restoreLastWorkspaceState()
         if apiMessages.isEmpty {
             apiMessages = [ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: enableTools, memoryStore: memoryStore)]
         }
@@ -268,8 +347,13 @@ final class ChatViewModel: ObservableObject {
         if autoLoadModel {
             if let restored = restoredSelection {
                 selectModel(restored)
+            } else if isSecondaryWindow, let sharedURL = SharedLocalMetalPool.shared.currentURL {
+                // Instantly share the already-loaded local Metal model without reloading or interrupting Window 1
+                selectModel(.local(sharedURL))
             } else if let initial = selectedModelURL {
                 selectModel(.local(initial))
+            } else if let firstCloud = ExternalAPIProvider.allCases.first(where: { self.externalAPIs.hasKey(for: $0) }) {
+                selectModel(.external(firstCloud))
             } else {
                 modelStatus = "No .gguf model found — click Open GGUF or select an External API"
             }
@@ -293,7 +377,7 @@ final class ChatViewModel: ObservableObject {
     }
 
     func saveWorkspaceState() {
-        guard !isRestoringWorkspace else { return }
+        guard !isRestoringWorkspace, !isSecondaryWindow else { return }
         let modelKind: String?
         let modelID: String?
         switch activeSelection {
@@ -572,8 +656,10 @@ final class ChatViewModel: ObservableObject {
         modelSwitchGeneration &+= 1
         let switchID = modelSwitchGeneration
 
-        // 1. Immediately abort any running generation and capture in-flight tasks to await sequentially
-        engine?.requestAbort()
+        // 1. Immediately abort only THIS window's running generation and capture in-flight tasks
+        if case .local = activeSelection {
+            engine?.requestAbort()
+        }
         let priorGenTask = activeTask
         let priorSubTask = subchatTask
         stopGenerating()
@@ -587,43 +673,41 @@ final class ChatViewModel: ObservableObject {
         switch selection {
         case .local(let url):
             selectedModelURL = url
-            modelStatus = "Stopping previous model…"
+            modelStatus = "Preparing \(url.lastPathComponent)…"
         case .external(let provider):
             selectedModelURL = nil
-            modelStatus = "Unloading local model for \(provider.displayName)…"
+            modelStatus = "Switching to \(provider.displayName)…"
         case .mcp(let serverID):
             selectedModelURL = nil
             let name = mcpStore.server(for: serverID)?.name ?? "MCP Server"
-            modelStatus = "Unloading local model for \(name)…"
+            modelStatus = "Connecting to \(name)…"
         }
 
-        // 2. Serialize stop -> wait -> unload old Metal model -> load next model
-        // Guarantees at most ONE GGUF model is ever allocated in Apple Silicon unified memory!
+        // 2. Coordinate local Metal residency across windows via SharedLocalMetalPool:
+        //    - Cloud/MCP switches release only THIS window's reference (never disrupting another window).
+        //    - Same local GGUF across windows reuses the single loaded actor with 0 extra RAM.
+        //    - Different local GGUF unloads the prior Metal model first to protect 8 GB Macs.
         modelSwitchTask = Task { [weak self] in
             await priorGenTask?.value
             await priorSubTask?.value
             await priorSwitchTask?.value
 
             guard let self else { return }
-
-            // Unload existing Metal model completely off the main thread before allocating anything new
-            if let previousEngine = self.engine {
-                self.engine = nil
-                await Task.detached(priority: .userInitiated) {
-                    previousEngine.releaseResourcesSync()
-                }.value
-            }
-
-            // If another switch superseded us while we were unloading, stop here
-            guard switchID == self.modelSwitchGeneration else { return }
+            let winID = self.windowID
 
             switch selection {
             case .external:
+                self.engine = nil
+                await SharedLocalMetalPool.shared.releaseReference(windowID: winID)
+                guard switchID == self.modelSwitchGeneration else { return }
                 self.isLoadingModel = false
                 self.rebuildAPIMessagesFromUI()
                 self.refreshExternalAPIStatus()
 
             case .mcp(let serverID):
+                self.engine = nil
+                await SharedLocalMetalPool.shared.releaseReference(windowID: winID)
+                guard switchID == self.modelSwitchGeneration else { return }
                 self.isLoadingModel = false
                 self.rebuildAPIMessagesFromUI()
                 self.refreshMCPStatus()
@@ -634,8 +718,6 @@ final class ChatViewModel: ObservableObject {
 
             case .local(let url):
                 self.modelStatus = "Loading \(url.lastPathComponent) on Metal…"
-                // Give Metal a brief moment to reclaim freed GPU heaps on 8 GB unified-memory Macs
-                try? await Task.sleep(nanoseconds: 80_000_000)
                 guard switchID == self.modelSwitchGeneration else { return }
 
                 let fileBytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
@@ -644,17 +726,15 @@ final class ChatViewModel: ObservableObject {
                 let chosenCtx = self.localContextSizeOverride > 0 ? self.localContextSizeOverride : autoCtx
 
                 do {
-                    let (loaded, desc) = try await Task.detached(priority: .userInitiated) {
-                        let actor = try NativeLlamaActor(modelPath: url, ctxSize: chosenCtx, gpuLayers: 99, verbose: false)
-                        let d = await actor.modelDescription()
-                        return (actor, d)
-                    }.value
+                    let (loaded, desc) = try await SharedLocalMetalPool.shared.acquire(
+                        url: url,
+                        ctxSize: chosenCtx,
+                        windowID: winID
+                    )
 
-                    // If the user switched models again while this model was loading, free it immediately
+                    // If this window switched away while loading, release its reference cleanly
                     guard switchID == self.modelSwitchGeneration else {
-                        await Task.detached(priority: .userInitiated) {
-                            loaded.releaseResourcesSync()
-                        }.value
+                        await SharedLocalMetalPool.shared.releaseReference(windowID: winID)
                         return
                     }
 
@@ -679,7 +759,9 @@ final class ChatViewModel: ObservableObject {
 
     func unloadLocalModel() {
         modelSwitchGeneration &+= 1
-        engine?.requestAbort()
+        if case .local = activeSelection {
+            engine?.requestAbort()
+        }
         let priorGenTask = activeTask
         let priorSubTask = subchatTask
         stopGenerating()
@@ -691,15 +773,14 @@ final class ChatViewModel: ObservableObject {
             activeSelection = nil
         }
         modelStatus = "Model unloaded"
+        let winID = windowID
         modelSwitchTask = Task { [weak self] in
             await priorGenTask?.value
             await priorSubTask?.value
             await priorSwitchTask?.value
-            guard let self, let old = self.engine else { return }
+            guard let self else { return }
             self.engine = nil
-            await Task.detached(priority: .userInitiated) {
-                old.releaseResourcesSync()
-            }.value
+            await SharedLocalMetalPool.shared.releaseReference(windowID: winID)
         }
     }
 
@@ -1111,19 +1192,34 @@ final class ChatViewModel: ObservableObject {
         }
     }
 
-    func shutdownForTermination() {
+    /// Cleans up just this window when closed without interrupting other open windows.
+    func shutdownWindow() {
+        persistCurrentSession()
         saveWorkspaceState()
         stopBuiltInMCPServer()
         voice.shutdown()
         modelSwitchGeneration &+= 1
         modelSwitchTask?.cancel()
-        engine?.requestAbort()
         stopGenerating()
         stopSubchatGenerating()
-        let old = engine
         engine = nil
-        old?.releaseResourcesSync()
-        NativeLlamaActor.shutdownBackend()
+        let winID = windowID
+        Task {
+            await SharedLocalMetalPool.shared.releaseReference(windowID: winID)
+        }
+    }
+
+    func shutdownForTermination() {
+        persistCurrentSession()
+        saveWorkspaceState()
+        stopBuiltInMCPServer()
+        voice.shutdown()
+        modelSwitchGeneration &+= 1
+        modelSwitchTask?.cancel()
+        stopGenerating()
+        stopSubchatGenerating()
+        engine = nil
+        SharedLocalMetalPool.shared.shutdownAll()
     }
 
     func loadModel(url: URL) {

@@ -2204,8 +2204,9 @@ struct HelpSheetView: View {
                         .padding(6)
                     }
 
-                    GroupBox("Sub-Conversations, Cross-Model Handoff & Workspace Memory") {
+                    GroupBox("Sub-Conversations, Multi-Window, Cross-Model Handoff & Workspace Memory") {
                         VStack(alignment: .leading, spacing: 6) {
+                            Text("• Press ⌘N (File → New Window) to open independent windows so you can chat with different models or generate images in parallel without interrupting another window's active generation.")
                             Text("• Double-click any assistant response to open a threaded Sub-Conversation within the full context of the main chat, with its own model switcher and full agent tool support.")
                             Text("• Switching between Local Metal, Gemini, ChatGPT, Claude, or External MCP models mid-chat preserves the entire conversation, attachments, and tool results seamlessly.")
                             Text("• Local AI automatically remembers your last conversation, open sub-chat, selected model, active folder tab, panel layout, working directory, and unsent draft across restarts.")
@@ -2228,6 +2229,7 @@ struct HelpSheetView: View {
 
                     GroupBox("Keyboard Shortcuts") {
                         Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 6) {
+                            ShortcutRow(keys: "⌘ N", desc: "Open New Independent Local AI Window (File → New Window)")
                             ShortcutRow(keys: "⇧ ⌘ I", desc: "Open Media Manager Window (Tools → Media → Manager)")
                             ShortcutRow(keys: "⇧ ⌘ T", desc: "Open Swift .gguf Trainer Window (Tools → LLM → Train)")
                             ShortcutRow(keys: "⌘ \\", desc: "Show / Hide Conversations & Folders Sidebar")

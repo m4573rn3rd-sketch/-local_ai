@@ -874,5 +874,25 @@ final class MemoryStoreTests: XCTestCase {
         XCTAssertGreaterThan(mcpETA, 10.0)
         XCTAssertTrue(AIImageGenerator.formatETA(elapsed: 12, estimatedTotal: 47).contains("35s left"))
         XCTAssertTrue(AIImageGenerator.formatETA(elapsed: 50, estimatedTotal: 47).contains("Finishing up"))
+
+        // 5. Multi-window MediaLibraryStore notification keeps separate window MediaManagers synced
+        let sharedDir = tempDir.appendingPathComponent("multi-win-media")
+        let sharedStore = MediaLibraryStore(directory: sharedDir)
+        try sharedStore.ensureDirectory()
+        let imgPath = sharedDir.appendingPathComponent("win1.png")
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: imgPath)
+
+        let win2Media = MediaManagerViewModel(
+            store: sharedStore,
+            imageModelsDir: tempDir.appendingPathComponent("img-models"),
+            externalAPIs: apiStore,
+            mcpStore: mcpStore
+        )
+        XCTAssertTrue(win2Media.items.isEmpty)
+        let newItem = MediaItem(filename: "win1.png", prompt: "Cross-window sync", backend: "MCP Server", modelName: "sd15")
+        _ = sharedStore.addItem(newItem)
+        win2Media.refreshLibrary()
+        XCTAssertEqual(win2Media.items.count, 1)
+        XCTAssertEqual(win2Media.items.first?.prompt, "Cross-window sync")
     }
 }
