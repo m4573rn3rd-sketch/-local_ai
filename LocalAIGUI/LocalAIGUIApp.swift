@@ -28,7 +28,7 @@ struct LocalAIGUIApp: App {
     var body: some Scene {
         WindowGroup("Local AI") {
             ContentView(viewModel: viewModel, voice: viewModel.voice, externalAPIs: viewModel.externalAPIs)
-                .frame(minWidth: 680, minHeight: 480)
+                .frame(minWidth: 760, minHeight: 480)
                 .onAppear {
                     let vm = viewModel
                     appDelegate.onWillTerminate = {
@@ -39,7 +39,7 @@ struct LocalAIGUIApp: App {
                     }
                 }
         }
-        .defaultSize(width: 860, height: 640)
+        .defaultSize(width: 1060, height: 680)
         .commands {
             // App Menu: About & Settings
             CommandGroup(replacing: .appInfo) {
@@ -75,6 +75,12 @@ struct LocalAIGUIApp: App {
                 }
                 .keyboardShortcut("k", modifiers: .command)
 
+                Button("New Conversation Folder…") {
+                    viewModel.showSidebar = true
+                    viewModel.showNewFolderSheet = true
+                }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+
                 Divider()
 
                 Button("Import Conversation…") {
@@ -99,6 +105,16 @@ struct LocalAIGUIApp: App {
                     viewModel.refreshModels()
                     viewModel.showSettingsSheet = true
                 }
+            }
+
+            // View Menu: Toggle Conversations Sidebar
+            CommandGroup(after: .sidebar) {
+                Button(viewModel.showSidebar ? "Hide Conversations Sidebar" : "Show Conversations Sidebar") {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        viewModel.showSidebar.toggle()
+                    }
+                }
+                .keyboardShortcut("\\", modifiers: .command)
             }
 
             // Tools Menu: History, Memory, Toggles, Approvals

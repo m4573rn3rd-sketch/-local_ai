@@ -297,4 +297,92 @@ final class MemoryStoreTests: XCTestCase {
         let claudeTools = try XCTUnwrap(claude["tools"] as? [[String: Any]])
         XCTAssertNotNil(claudeTools.first?["input_schema"])
     }
+
+    func testConversationFoldersSortingPinningAndLegacyDecode() throws {
+        let dir = tempDir.appendingPathComponent("folder-history")
+        let hStore = ChatHistoryStore(directory: dir)
+
+        // 1. Legacy history.json without `folders`, `folderID`, `isPinned`, `hasCustomTitle` still decodes cleanly
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let legacyJSON = """
+        {
+          "sessions": [
+            {
+              "id": "11111111-1111-1111-1111-111111111111",
+              "title": "Legacy Chat",
+              "createdAt": 1000,
+              "updatedAt": 1000,
+              "modelName": "Qwen3.5-4B-Q4_K_M.gguf",
+              "messages": [{ "role": "user", "content": "Old note" }]
+            }
+          ],
+          "toolRecords": []
+        }
+        """
+        try legacyJSON.write(to: dir.appendingPathComponent("history.json"), atomically: true, encoding: .utf8)
+        let loadedLegacy = hStore.loadArchive()
+        XCTAssertEqual(loadedLegacy.sessions.count, 1)
+        XCTAssertTrue(loadedLegacy.folders.isEmpty)
+        XCTAssertNil(loadedLegacy.sessions.first?.folderID)
+        XCTAssertEqual(loadedLegacy.sessions.first?.isPinned, false)
+
+        // 2. Folder creation, rename, move, custom title preservation, and pinning
+        let (workFolder, _) = hStore.createFolder(name: "Work", icon: "briefcase")
+        let s1 = SavedChatSession(
+            title: "Beta Thread",
+            createdAt: Date(timeIntervalSince1970: 2000),
+            updatedAt: Date(timeIntervalSince1970: 2000),
+            modelName: "Gemini",
+            messages: [
+                PersistedChatMessage(role: .user, content: "Swift notes"),
+                PersistedChatMessage(role: .assistant, content: "Sure!")
+            ],
+            folderID: workFolder.id
+        )
+        let s2 = SavedChatSession(
+            title: "Alpha Thread",
+            createdAt: Date(timeIntervalSince1970: 3000),
+            updatedAt: Date(timeIntervalSince1970: 3000),
+            modelName: "Claude",
+            messages: [PersistedChatMessage(role: .user, content: "Hi")],
+            folderID: workFolder.id
+        )
+        _ = hStore.upsertSession(s1)
+        _ = hStore.upsertSession(s2)
+
+        // Rename s1 & verify upsertSession preserves the custom title & folder
+        _ = hStore.renameSession(id: s1.id, title: "Zeta Custom")
+        var updatedS1 = s1
+        updatedS1.title = "Auto-generated overwrite attempt"
+        updatedS1.folderID = nil
+        let afterUpsert = hStore.upsertSession(updatedS1)
+        let persistedS1 = try XCTUnwrap(afterUpsert.sessions.first(where: { $0.id == s1.id }))
+        XCTAssertEqual(persistedS1.title, "Zeta Custom")
+        XCTAssertEqual(persistedS1.folderID, workFolder.id)
+
+        // Filter to Work folder & test sort orders
+        let workNewest = ChatHistoryStore.filteredAndSortedSessions(afterUpsert.sessions, filter: .folder(workFolder.id), searchQuery: "", sortOrder: .newest)
+        XCTAssertEqual(workNewest.map(\.title), ["Alpha Thread", "Zeta Custom"])
+
+        let workAZ = ChatHistoryStore.filteredAndSortedSessions(afterUpsert.sessions, filter: .folder(workFolder.id), searchQuery: "", sortOrder: .titleAZ)
+        XCTAssertEqual(workAZ.map(\.title), ["Alpha Thread", "Zeta Custom"])
+
+        let workMostMsgs = ChatHistoryStore.filteredAndSortedSessions(afterUpsert.sessions, filter: .folder(workFolder.id), searchQuery: "", sortOrder: .mostMessages)
+        XCTAssertEqual(workMostMsgs.map(\.title), ["Zeta Custom", "Alpha Thread"])
+
+        // Pin Zeta Custom -> stays first even under Title A-Z
+        let afterPin = hStore.togglePinSession(id: s1.id)
+        let pinnedAZ = ChatHistoryStore.filteredAndSortedSessions(afterPin.sessions, filter: .folder(workFolder.id), searchQuery: "", sortOrder: .titleAZ)
+        XCTAssertEqual(pinnedAZ.map(\.title), ["Zeta Custom", "Alpha Thread"])
+
+        // Search inside message body
+        let searchHit = ChatHistoryStore.filteredAndSortedSessions(afterPin.sessions, filter: .all, searchQuery: "swift", sortOrder: .newest)
+        XCTAssertEqual(searchHit.map(\.id), [s1.id])
+
+        // Deleting folder preserves sessions as Unfiled
+        let afterDeleteFolder = hStore.deleteFolder(id: workFolder.id)
+        XCTAssertTrue(afterDeleteFolder.folders.isEmpty)
+        XCTAssertEqual(afterDeleteFolder.sessions.count, 3)
+        XCTAssertTrue(afterDeleteFolder.sessions.allSatisfy { $0.folderID == nil })
+    }
 }

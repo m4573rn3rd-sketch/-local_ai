@@ -45,7 +45,24 @@ final class ChatViewModel: ObservableObject {
     }
     @Published var memoryFiles: [MemoryFileInfo] = []
     @Published var savedSessions: [SavedChatSession] = []
+    @Published var folders: [ConversationFolder] = []
     @Published var toolHistory: [ToolExecutionRecord] = []
+    @Published var selectedFolderFilter: SidebarFolderFilter = .all
+    @Published var conversationSortOrder: ConversationSortOrder = {
+        if let raw = UserDefaults.standard.string(forKey: "local_ai_sort_order"),
+           let parsed = ConversationSortOrder(rawValue: raw) {
+            return parsed
+        }
+        return .newest
+    }() {
+        didSet {
+            UserDefaults.standard.set(conversationSortOrder.rawValue, forKey: "local_ai_sort_order")
+        }
+    }
+    @Published var sidebarSearchText: String = ""
+    @Published var showSidebar: Bool = true
+    @Published var showNewFolderSheet: Bool = false
+    @Published private(set) var currentSessionID = UUID()
     @Published var showMemorySheet: Bool = false
     @Published var showSettingsSheet: Bool = false
     @Published var showHistorySheet: Bool = false
@@ -70,8 +87,8 @@ final class ChatViewModel: ObservableObject {
     private var apiMessages: [[String: Any]] = []
     private var approvedTools: Set<String> = []
     private var activeTask: Task<Void, Never>?
-    private var currentSessionID = UUID()
     private var currentSessionCreatedAt = Date()
+    private var currentSessionFolderID: UUID? = nil
 
     init(
         memoryStore: MemoryStore = .shared,
@@ -150,7 +167,75 @@ final class ChatViewModel: ObservableObject {
     func refreshHistory() {
         let archive = historyStore.loadArchive()
         savedSessions = archive.sessions
+        folders = archive.folders
         toolHistory = archive.toolRecords
+    }
+
+    var filteredSessions: [SavedChatSession] {
+        ChatHistoryStore.filteredAndSortedSessions(
+            savedSessions,
+            filter: selectedFolderFilter,
+            searchQuery: sidebarSearchText,
+            sortOrder: conversationSortOrder
+        )
+    }
+
+    func sessionCount(for filter: SidebarFolderFilter) -> Int {
+        switch filter {
+        case .all:
+            return savedSessions.count
+        case .unfiled:
+            return savedSessions.filter { $0.folderID == nil }.count
+        case .folder(let id):
+            return savedSessions.filter { $0.folderID == id }.count
+        }
+    }
+
+    func folderName(for folderID: UUID?) -> String? {
+        guard let folderID else { return nil }
+        return folders.first(where: { $0.id == folderID })?.name
+    }
+
+    func createFolder(name: String, icon: String = "folder") {
+        let (folder, archive) = historyStore.createFolder(name: name, icon: icon)
+        folders = archive.folders
+        savedSessions = archive.sessions
+        selectedFolderFilter = .folder(folder.id)
+    }
+
+    func renameFolder(id: UUID, name: String, icon: String? = nil) {
+        let archive = historyStore.renameFolder(id: id, name: name, icon: icon)
+        folders = archive.folders
+    }
+
+    func deleteFolder(id: UUID) {
+        let archive = historyStore.deleteFolder(id: id)
+        folders = archive.folders
+        savedSessions = archive.sessions
+        if currentSessionFolderID == id {
+            currentSessionFolderID = nil
+        }
+        if selectedFolderFilter == .folder(id) {
+            selectedFolderFilter = .all
+        }
+    }
+
+    func moveSession(id: UUID, toFolder folderID: UUID?) {
+        let archive = historyStore.moveSession(id: id, toFolder: folderID)
+        savedSessions = archive.sessions
+        if id == currentSessionID {
+            currentSessionFolderID = folderID
+        }
+    }
+
+    func renameSession(id: UUID, title: String) {
+        let archive = historyStore.renameSession(id: id, title: title)
+        savedSessions = archive.sessions
+    }
+
+    func togglePinSession(id: UUID) {
+        let archive = historyStore.togglePinSession(id: id)
+        savedSessions = archive.sessions
     }
 
     func persistCurrentSession() {
@@ -181,17 +266,21 @@ final class ChatViewModel: ObservableObject {
             createdAt: currentSessionCreatedAt,
             updatedAt: Date(),
             modelName: modelName,
-            messages: persisted
+            messages: persisted,
+            folderID: currentSessionFolderID
         )
         let archive = historyStore.upsertSession(session)
         savedSessions = archive.sessions
+        folders = archive.folders
     }
 
     func restoreSession(_ session: SavedChatSession) {
+        guard session.id != currentSessionID || messages.isEmpty else { return }
         stopGenerating()
         persistCurrentSession()
         currentSessionID = session.id
         currentSessionCreatedAt = session.createdAt
+        currentSessionFolderID = session.folderID
         messages = session.messages.map { pm in
             let role: ChatMessageItem.Role
             switch pm.role {
@@ -217,6 +306,19 @@ final class ChatViewModel: ObservableObject {
     func deleteSavedSession(id: UUID) {
         let archive = historyStore.deleteSession(id: id)
         savedSessions = archive.sessions
+        if id == currentSessionID {
+            stopGenerating()
+            currentSessionID = UUID()
+            currentSessionCreatedAt = Date()
+            if case .folder(let fid) = selectedFolderFilter {
+                currentSessionFolderID = fid
+            } else {
+                currentSessionFolderID = nil
+            }
+            messages.removeAll()
+            approvedTools.removeAll()
+            apiMessages = [ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: enableTools, memoryStore: memoryStore)]
+        }
     }
 
     func clearToolHistory() {
@@ -257,10 +359,18 @@ final class ChatViewModel: ObservableObject {
         do {
             let (title, imported) = try ChatHistoryStore.importMessages(from: url)
             guard !imported.isEmpty else { return }
+            let targetFolder: UUID?
+            if case .folder(let fid) = selectedFolderFilter {
+                targetFolder = fid
+            } else {
+                targetFolder = nil
+            }
             let session = SavedChatSession(
                 title: title,
                 modelName: activeModelDisplayName,
-                messages: imported
+                messages: imported,
+                folderID: targetFolder,
+                hasCustomTitle: true
             )
             let archive = historyStore.upsertSession(session)
             savedSessions = archive.sessions
@@ -417,11 +527,19 @@ final class ChatViewModel: ObservableObject {
         }
     }
 
-    func clearConversation() {
+    func clearConversation(inFolder explicitFolderID: UUID? = nil) {
         stopGenerating()
         persistCurrentSession()
         currentSessionID = UUID()
         currentSessionCreatedAt = Date()
+        if let explicitFolderID {
+            currentSessionFolderID = explicitFolderID
+            selectedFolderFilter = .folder(explicitFolderID)
+        } else if case .folder(let fid) = selectedFolderFilter {
+            currentSessionFolderID = fid
+        } else {
+            currentSessionFolderID = nil
+        }
         messages.removeAll()
         approvedTools.removeAll()
         refreshMemoryFiles()

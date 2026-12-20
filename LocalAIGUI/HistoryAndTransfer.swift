@@ -14,6 +14,82 @@ struct PersistedChatMessage: Codable, Identifiable, Equatable {
     var thinking: String = ""
     var stats: String = ""
     var toolName: String? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case id, role, content, thinking, stats, toolName
+    }
+
+    init(
+        id: UUID = UUID(),
+        role: Role,
+        content: String,
+        thinking: String = "",
+        stats: String = "",
+        toolName: String? = nil
+    ) {
+        self.id = id
+        self.role = role
+        self.content = content
+        self.thinking = thinking
+        self.stats = stats
+        self.toolName = toolName
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        role = try c.decode(Role.self, forKey: .role)
+        content = try c.decodeIfPresent(String.self, forKey: .content) ?? ""
+        thinking = try c.decodeIfPresent(String.self, forKey: .thinking) ?? ""
+        stats = try c.decodeIfPresent(String.self, forKey: .stats) ?? ""
+        toolName = try c.decodeIfPresent(String.self, forKey: .toolName)
+    }
+}
+
+struct ConversationFolder: Codable, Identifiable, Equatable, Hashable {
+    var id: UUID = UUID()
+    var name: String
+    var icon: String = "folder"
+    var createdAt: Date = Date()
+
+    static let availableIcons: [String] = [
+        "folder",
+        "briefcase",
+        "terminal",
+        "sparkles",
+        "book",
+        "star",
+        "house",
+        "cpu",
+        "wrench.and.screwdriver",
+        "lightbulb"
+    ]
+}
+
+enum ConversationSortOrder: String, CaseIterable, Identifiable, Codable {
+    case newest
+    case oldest
+    case titleAZ
+    case titleZA
+    case mostMessages
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .newest: return "Newest First"
+        case .oldest: return "Oldest First"
+        case .titleAZ: return "Title A–Z"
+        case .titleZA: return "Title Z–A"
+        case .mostMessages: return "Most Messages"
+        }
+    }
+}
+
+enum SidebarFolderFilter: Hashable {
+    case all
+    case unfiled
+    case folder(UUID)
 }
 
 struct SavedChatSession: Codable, Identifiable, Equatable {
@@ -23,6 +99,48 @@ struct SavedChatSession: Codable, Identifiable, Equatable {
     var updatedAt: Date = Date()
     var modelName: String
     var messages: [PersistedChatMessage]
+    var folderID: UUID? = nil
+    var isPinned: Bool = false
+    var hasCustomTitle: Bool = false
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, createdAt, updatedAt, modelName, messages, folderID, isPinned, hasCustomTitle
+    }
+
+    init(
+        id: UUID = UUID(),
+        title: String,
+        createdAt: Date = Date(),
+        updatedAt: Date = Date(),
+        modelName: String,
+        messages: [PersistedChatMessage],
+        folderID: UUID? = nil,
+        isPinned: Bool = false,
+        hasCustomTitle: Bool = false
+    ) {
+        self.id = id
+        self.title = title
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.modelName = modelName
+        self.messages = messages
+        self.folderID = folderID
+        self.isPinned = isPinned
+        self.hasCustomTitle = hasCustomTitle
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        title = try c.decode(String.self, forKey: .title)
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? createdAt
+        modelName = try c.decodeIfPresent(String.self, forKey: .modelName) ?? "Local AI"
+        messages = try c.decodeIfPresent([PersistedChatMessage].self, forKey: .messages) ?? []
+        folderID = try c.decodeIfPresent(UUID.self, forKey: .folderID)
+        isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
+        hasCustomTitle = try c.decodeIfPresent(Bool.self, forKey: .hasCustomTitle) ?? false
+    }
 }
 
 struct ToolExecutionRecord: Codable, Identifiable, Equatable {
@@ -37,9 +155,31 @@ struct ToolExecutionRecord: Codable, Identifiable, Equatable {
 struct PersistedHistoryArchive: Codable {
     var sessions: [SavedChatSession] = []
     var toolRecords: [ToolExecutionRecord] = []
+    var folders: [ConversationFolder] = []
+
+    enum CodingKeys: String, CodingKey {
+        case sessions, toolRecords, folders
+    }
+
+    init(
+        sessions: [SavedChatSession] = [],
+        toolRecords: [ToolExecutionRecord] = [],
+        folders: [ConversationFolder] = []
+    ) {
+        self.sessions = sessions
+        self.toolRecords = toolRecords
+        self.folders = folders
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sessions = try c.decodeIfPresent([SavedChatSession].self, forKey: .sessions) ?? []
+        toolRecords = try c.decodeIfPresent([ToolExecutionRecord].self, forKey: .toolRecords) ?? []
+        folders = try c.decodeIfPresent([ConversationFolder].self, forKey: .folders) ?? []
+    }
 }
 
-/// Manages persistent chat session history, tool execution logs, and Markdown/JSON conversation import & export.
+/// Manages persistent chat session history, conversation folders, tool execution logs, and Markdown/JSON conversation import & export.
 final class ChatHistoryStore {
     static var shared: ChatHistoryStore {
         ChatHistoryStore(directory: expandPath("~/Documents/LocalAI/history"))
@@ -75,14 +215,27 @@ final class ChatHistoryStore {
 
     func upsertSession(_ session: SavedChatSession) -> PersistedHistoryArchive {
         var archive = loadArchive()
+        var updated = session
         if let idx = archive.sessions.firstIndex(where: { $0.id == session.id }) {
-            archive.sessions[idx] = session
+            let existing = archive.sessions[idx]
+            // Preserve custom title, folder assignment, and pin state if caller didn't override them
+            if existing.hasCustomTitle && !updated.hasCustomTitle {
+                updated.title = existing.title
+                updated.hasCustomTitle = true
+            }
+            if updated.folderID == nil && existing.folderID != nil {
+                updated.folderID = existing.folderID
+            }
+            if !updated.isPinned && existing.isPinned {
+                updated.isPinned = true
+            }
+            archive.sessions[idx] = updated
         } else {
-            archive.sessions.insert(session, at: 0)
+            archive.sessions.insert(updated, at: 0)
         }
         archive.sessions.sort { $0.updatedAt > $1.updatedAt }
-        if archive.sessions.count > 100 {
-            archive.sessions = Array(archive.sessions.prefix(100))
+        if archive.sessions.count > 200 {
+            archive.sessions = Array(archive.sessions.prefix(200))
         }
         saveArchive(archive)
         return archive
@@ -94,6 +247,131 @@ final class ChatHistoryStore {
         saveArchive(archive)
         return archive
     }
+
+    func moveSession(id: UUID, toFolder folderID: UUID?) -> PersistedHistoryArchive {
+        var archive = loadArchive()
+        if let idx = archive.sessions.firstIndex(where: { $0.id == id }) {
+            archive.sessions[idx].folderID = folderID
+            saveArchive(archive)
+        }
+        return archive
+    }
+
+    func renameSession(id: UUID, title: String) -> PersistedHistoryArchive {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        var archive = loadArchive()
+        guard !trimmed.isEmpty else { return archive }
+        if let idx = archive.sessions.firstIndex(where: { $0.id == id }) {
+            archive.sessions[idx].title = trimmed
+            archive.sessions[idx].hasCustomTitle = true
+            saveArchive(archive)
+        }
+        return archive
+    }
+
+    func togglePinSession(id: UUID) -> PersistedHistoryArchive {
+        var archive = loadArchive()
+        if let idx = archive.sessions.firstIndex(where: { $0.id == id }) {
+            archive.sessions[idx].isPinned.toggle()
+            saveArchive(archive)
+        }
+        return archive
+    }
+
+    // MARK: - Folders
+
+    func createFolder(name: String, icon: String = "folder") -> (folder: ConversationFolder, archive: PersistedHistoryArchive) {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let folder = ConversationFolder(
+            name: cleanName.isEmpty ? "New Folder" : cleanName,
+            icon: icon.isEmpty ? "folder" : icon
+        )
+        var archive = loadArchive()
+        archive.folders.append(folder)
+        saveArchive(archive)
+        return (folder, archive)
+    }
+
+    func renameFolder(id: UUID, name: String, icon: String? = nil) -> PersistedHistoryArchive {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        var archive = loadArchive()
+        if let idx = archive.folders.firstIndex(where: { $0.id == id }) {
+            if !cleanName.isEmpty {
+                archive.folders[idx].name = cleanName
+            }
+            if let icon, !icon.isEmpty {
+                archive.folders[idx].icon = icon
+            }
+            saveArchive(archive)
+        }
+        return archive
+    }
+
+    func deleteFolder(id: UUID) -> PersistedHistoryArchive {
+        var archive = loadArchive()
+        archive.folders.removeAll { $0.id == id }
+        // Move any conversations in the deleted folder back to Unfiled so nothing is lost
+        for i in archive.sessions.indices where archive.sessions[i].folderID == id {
+            archive.sessions[i].folderID = nil
+        }
+        saveArchive(archive)
+        return archive
+    }
+
+    // MARK: - Filtering & Sorting
+
+    static func filteredAndSortedSessions(
+        _ sessions: [SavedChatSession],
+        filter: SidebarFolderFilter,
+        searchQuery: String,
+        sortOrder: ConversationSortOrder
+    ) -> [SavedChatSession] {
+        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        let filtered = sessions.filter { session in
+            switch filter {
+            case .all:
+                break
+            case .unfiled:
+                if session.folderID != nil { return false }
+            case .folder(let targetID):
+                if session.folderID != targetID { return false }
+            }
+
+            if !query.isEmpty {
+                let titleMatch = session.title.lowercased().contains(query)
+                let modelMatch = session.modelName.lowercased().contains(query)
+                let bodyMatch = session.messages.contains { $0.content.lowercased().contains(query) }
+                if !(titleMatch || modelMatch || bodyMatch) {
+                    return false
+                }
+            }
+            return true
+        }
+
+        return filtered.sorted { lhs, rhs in
+            if lhs.isPinned != rhs.isPinned {
+                return lhs.isPinned && !rhs.isPinned
+            }
+            switch sortOrder {
+            case .newest:
+                return lhs.updatedAt > rhs.updatedAt
+            case .oldest:
+                return lhs.updatedAt < rhs.updatedAt
+            case .titleAZ:
+                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+            case .titleZA:
+                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedDescending
+            case .mostMessages:
+                if lhs.messages.count != rhs.messages.count {
+                    return lhs.messages.count > rhs.messages.count
+                }
+                return lhs.updatedAt > rhs.updatedAt
+            }
+        }
+    }
+
+    // MARK: - Tool Records
 
     func appendToolRecord(_ record: ToolExecutionRecord) -> PersistedHistoryArchive {
         var archive = loadArchive()

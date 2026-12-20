@@ -7,14 +7,33 @@ struct ContentView: View {
     @ObservedObject var externalAPIs: ExternalAPISettingsStore
 
     var body: some View {
-        VStack(spacing: 0) {
-            statusBar
-            Divider()
-            messageList
-            Divider()
-            inputBar
+        HSplitView {
+            if viewModel.showSidebar {
+                ConversationSidebarView(viewModel: viewModel)
+                    .frame(minWidth: 235, idealWidth: 270, maxWidth: 360)
+            }
+
+            VStack(spacing: 0) {
+                statusBar
+                Divider()
+                messageList
+                Divider()
+                inputBar
+            }
+            .frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
         }
         .toolbar {
+            ToolbarItem(placement: .navigation) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        viewModel.showSidebar.toggle()
+                    }
+                } label: {
+                    Label("Sidebar", systemImage: "sidebar.left")
+                }
+                .help("Toggle Conversations & Folders Sidebar (⌘\\)")
+            }
+
             ToolbarItemGroup(placement: .automatic) {
                 Picker("Model", selection: Binding<ModelSelection?>(
                     get: { viewModel.activeSelection },
@@ -1458,8 +1477,21 @@ struct HelpSheetView: View {
                         .padding(6)
                     }
 
+                    GroupBox("Folders & Conversation Sidebar (⌘\\)") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("• Use the left sidebar to switch between saved chats, filter by folder tabs (All, Unfiled, or custom folders), search messages, and sort by Newest, Oldest, Title, or Message Count.")
+                            Text("• Create folders with the + Folder button (or ⇧⌘N), drag any conversation straight onto a folder tab to organize it, or right-click any conversation to Move, Pin, Rename, Export, or Delete.")
+                            Text("• Clicking New Chat while a folder tab is selected automatically places the new conversation inside that folder.")
+                        }
+                        .font(.callout)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(6)
+                    }
+
                     GroupBox("Keyboard Shortcuts") {
                         Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 6) {
+                            ShortcutRow(keys: "⌘ \\", desc: "Show / Hide Conversations & Folders Sidebar")
+                            ShortcutRow(keys: "⇧ ⌘ N", desc: "Create New Conversation Folder")
                             ShortcutRow(keys: "⌘ ,", desc: "Open Settings, Voice & Model Downloads")
                             ShortcutRow(keys: "⌘ L", desc: "Start / Stop Microphone Voice Input")
                             ShortcutRow(keys: "⌘ M", desc: "Open Markdown (.md) Memory Manager")
@@ -1521,5 +1553,562 @@ private struct ShortcutRow: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
         }
+    }
+}
+
+// MARK: - Left Sidebar Panel (Conversation Folders, Tabs, Search & Sorting)
+
+struct ConversationSidebarView: View {
+    @ObservedObject var viewModel: ChatViewModel
+
+    @State private var editingFolder: ConversationFolder? = nil
+    @State private var renamingSession: SavedChatSession? = nil
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // 1. Sidebar Header
+            HStack(spacing: 6) {
+                Text("Conversations")
+                    .font(.headline)
+                Spacer()
+                Button {
+                    viewModel.showNewFolderSheet = true
+                } label: {
+                    Image(systemName: "folder.badge.plus")
+                }
+                .buttonStyle(.borderless)
+                .help("New Folder (⇧⌘N)")
+
+                Button {
+                    viewModel.clearConversation()
+                } label: {
+                    Image(systemName: "square.and.pencil")
+                }
+                .buttonStyle(.borderless)
+                .help("New Chat in Current Tab (⌘K)")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+
+            // 2. Folder Tabs Strip (scrollable pills with drag-and-drop)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    FolderTabPill(
+                        title: "All",
+                        icon: "tray.2",
+                        count: viewModel.sessionCount(for: .all),
+                        isSelected: viewModel.selectedFolderFilter == .all,
+                        acceptsDrop: false,
+                        onSelect: { viewModel.selectedFolderFilter = .all },
+                        onDropSessionID: { _ in }
+                    )
+
+                    FolderTabPill(
+                        title: "Unfiled",
+                        icon: "tray",
+                        count: viewModel.sessionCount(for: .unfiled),
+                        isSelected: viewModel.selectedFolderFilter == .unfiled,
+                        acceptsDrop: true,
+                        onSelect: { viewModel.selectedFolderFilter = .unfiled },
+                        onDropSessionID: { id in viewModel.moveSession(id: id, toFolder: nil) }
+                    )
+
+                    ForEach(viewModel.folders) { folder in
+                        FolderTabPill(
+                            title: folder.name,
+                            icon: folder.icon,
+                            count: viewModel.sessionCount(for: .folder(folder.id)),
+                            isSelected: viewModel.selectedFolderFilter == .folder(folder.id),
+                            acceptsDrop: true,
+                            onSelect: { viewModel.selectedFolderFilter = .folder(folder.id) },
+                            onDropSessionID: { id in viewModel.moveSession(id: id, toFolder: folder.id) }
+                        )
+                        .contextMenu {
+                            Button {
+                                viewModel.clearConversation(inFolder: folder.id)
+                            } label: {
+                                Label("New Chat in \"\(folder.name)\"", systemImage: "square.and.pencil")
+                            }
+                            Button {
+                                editingFolder = folder
+                            } label: {
+                                Label("Rename Folder…", systemImage: "pencil")
+                            }
+                            Divider()
+                            Button(role: .destructive) {
+                                viewModel.deleteFolder(id: folder.id)
+                            } label: {
+                                Label("Delete Folder (Keep Chats)", systemImage: "trash")
+                            }
+                        }
+                    }
+
+                    Button {
+                        viewModel.showNewFolderSheet = true
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(Color.secondary.opacity(0.14))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Create a new folder tab")
+                }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 8)
+            }
+
+            // 3. Search & Sort Bar
+            HStack(spacing: 6) {
+                HStack(spacing: 5) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("Search chats…", text: $viewModel.sidebarSearchText)
+                        .textFieldStyle(.plain)
+                        .font(.caption)
+                    if !viewModel.sidebarSearchText.isEmpty {
+                        Button {
+                            viewModel.sidebarSearchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(Color(nsColor: .controlBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: 7))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7)
+                        .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
+                )
+
+                Menu {
+                    ForEach(ConversationSortOrder.allCases) { order in
+                        Button {
+                            viewModel.conversationSortOrder = order
+                        } label: {
+                            HStack {
+                                Text(order.label)
+                                if viewModel.conversationSortOrder == order {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "arrow.up.arrow.down")
+                        .font(.caption)
+                        .frame(width: 24, height: 24)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("Sort conversations (\(viewModel.conversationSortOrder.label))")
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 8)
+
+            Divider()
+
+            // 4. Conversation List
+            let items = viewModel.filteredSessions
+            if items.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "bubble.left.and.bubble.right")
+                        .font(.title2)
+                        .foregroundStyle(.secondary)
+                    Text(emptyStateTitle)
+                        .font(.subheadline.weight(.medium))
+                    Text(emptyStateSubtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 16)
+                    Button {
+                        viewModel.clearConversation()
+                    } label: {
+                        Label("New Chat", systemImage: "square.and.pencil")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .padding(.top, 4)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 4) {
+                        ForEach(items) { session in
+                            let isActive = session.id == viewModel.currentSessionID
+                            let folderBadge = viewModel.selectedFolderFilter == .all
+                                ? viewModel.folderName(for: session.folderID)
+                                : nil
+
+                            SidebarSessionRow(
+                                session: session,
+                                isActive: isActive,
+                                folderBadge: folderBadge,
+                                onSelect: { viewModel.restoreSession(session) }
+                            )
+                            .draggable(session.id.uuidString)
+                            .contextMenu {
+                                Menu("Move to Folder") {
+                                    Button {
+                                        viewModel.moveSession(id: session.id, toFolder: nil)
+                                    } label: {
+                                        HStack {
+                                            Label("Unfiled", systemImage: "tray")
+                                            if session.folderID == nil { Image(systemName: "checkmark") }
+                                        }
+                                    }
+                                    if !viewModel.folders.isEmpty {
+                                        Divider()
+                                        ForEach(viewModel.folders) { folder in
+                                            Button {
+                                                viewModel.moveSession(id: session.id, toFolder: folder.id)
+                                            } label: {
+                                                HStack {
+                                                    Label(folder.name, systemImage: folder.icon)
+                                                    if session.folderID == folder.id { Image(systemName: "checkmark") }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Button {
+                                    viewModel.togglePinSession(id: session.id)
+                                } label: {
+                                    Label(session.isPinned ? "Unpin" : "Pin to Top", systemImage: session.isPinned ? "pin.slash" : "pin")
+                                }
+
+                                Button {
+                                    renamingSession = session
+                                } label: {
+                                    Label("Rename…", systemImage: "pencil")
+                                }
+
+                                Button {
+                                    viewModel.exportConversationPanel(
+                                        messagesToExport: session.messages,
+                                        defaultTitle: session.title
+                                    )
+                                } label: {
+                                    Label("Export…", systemImage: "square.and.arrow.up")
+                                }
+
+                                Divider()
+
+                                Button(role: .destructive) {
+                                    viewModel.deleteSavedSession(id: session.id)
+                                } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                    .padding(8)
+                }
+            }
+
+            Divider()
+
+            // 5. Compact Footer Tip
+            HStack {
+                Text("\(items.count) \(items.count == 1 ? "chat" : "chats") • \(viewModel.conversationSortOrder.label)")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                Spacer()
+                if case .folder(let fid) = viewModel.selectedFolderFilter,
+                   let folder = viewModel.folders.first(where: { $0.id == fid }) {
+                    Button {
+                        editingFolder = folder
+                    } label: {
+                        Image(systemName: "pencil")
+                            .font(.caption2)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("Rename folder \"\(folder.name)\"")
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(.bar)
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+        .sheet(isPresented: $viewModel.showNewFolderSheet) {
+            FolderEditorSheet(
+                title: "New Folder",
+                initialName: "",
+                initialIcon: "folder",
+                confirmLabel: "Create"
+            ) { name, icon in
+                viewModel.createFolder(name: name, icon: icon)
+            }
+        }
+        .sheet(item: $editingFolder) { folder in
+            FolderEditorSheet(
+                title: "Rename Folder",
+                initialName: folder.name,
+                initialIcon: folder.icon,
+                confirmLabel: "Save"
+            ) { name, icon in
+                viewModel.renameFolder(id: folder.id, name: name, icon: icon)
+            }
+        }
+        .sheet(item: $renamingSession) { session in
+            RenameSessionSheet(initialTitle: session.title) { newTitle in
+                viewModel.renameSession(id: session.id, title: newTitle)
+            }
+        }
+    }
+
+    private var emptyStateTitle: String {
+        if !viewModel.sidebarSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "No Matching Chats"
+        }
+        switch viewModel.selectedFolderFilter {
+        case .all: return "No Conversations Yet"
+        case .unfiled: return "No Unfiled Chats"
+        case .folder(let id):
+            let name = viewModel.folderName(for: id) ?? "Folder"
+            return "\"\(name)\" is Empty"
+        }
+    }
+
+    private var emptyStateSubtitle: String {
+        if !viewModel.sidebarSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Try a different search term or switch to the All tab."
+        }
+        switch viewModel.selectedFolderFilter {
+        case .all:
+            return "Start chatting and your conversations will be saved automatically."
+        case .unfiled:
+            return "Every saved chat is currently organized into a folder."
+        case .folder:
+            return "Start a new chat here or drag any conversation onto this folder tab."
+        }
+    }
+}
+
+private struct FolderTabPill: View {
+    let title: String
+    let icon: String
+    let count: Int
+    let isSelected: Bool
+    let acceptsDrop: Bool
+    let onSelect: () -> Void
+    let onDropSessionID: (UUID) -> Void
+
+    @State private var isDropTargeted = false
+
+    var body: some View {
+        Button(action: onSelect) {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.caption2)
+                Text(title)
+                    .font(.caption.weight(isSelected ? .semibold : .regular))
+                    .lineLimit(1)
+                Text("\(count)")
+                    .font(.caption2.monospacedDigit())
+                    .padding(.horizontal, 4)
+                    .background(isSelected ? Color.white.opacity(0.22) : Color.secondary.opacity(0.16))
+                    .clipShape(Capsule())
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .foregroundStyle(isSelected ? Color.white : Color.primary)
+            .background(
+                Capsule().fill(
+                    isDropTargeted
+                        ? Color.accentColor.opacity(0.45)
+                        : (isSelected ? Color.accentColor : Color.secondary.opacity(0.14))
+                )
+            )
+            .overlay(
+                Capsule().stroke(isDropTargeted ? Color.accentColor : Color.clear, lineWidth: 1.5)
+            )
+        }
+        .buttonStyle(.plain)
+        .dropDestination(for: String.self) { items, _ in
+            guard acceptsDrop, let first = items.first, let uuid = UUID(uuidString: first) else { return false }
+            onDropSessionID(uuid)
+            return true
+        } isTargeted: { targeted in
+            isDropTargeted = acceptsDrop && targeted
+        }
+    }
+}
+
+private struct SidebarSessionRow: View {
+    let session: SavedChatSession
+    let isActive: Bool
+    let folderBadge: String?
+    let onSelect: () -> Void
+
+    var body: some View {
+        Button(action: onSelect) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 4) {
+                    if session.isPinned {
+                        Image(systemName: "pin.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                    }
+                    Text(session.title)
+                        .font(.subheadline.weight(isActive ? .semibold : .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(session.updatedAt.formatted(date: .omitted, time: .shortened))
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+
+                HStack(spacing: 5) {
+                    if let folderBadge {
+                        Label(folderBadge, systemImage: "folder.fill")
+                            .font(.caption2)
+                            .foregroundStyle(Color.accentColor)
+                            .lineLimit(1)
+                    }
+                    Text(session.modelName)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text("\(session.messages.count) msg")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(isActive ? Color.accentColor.opacity(0.16) : Color(nsColor: .controlBackgroundColor).opacity(0.6))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(isActive ? Color.accentColor.opacity(0.55) : Color.secondary.opacity(0.12), lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct FolderEditorSheet: View {
+    let title: String
+    let confirmLabel: String
+    let onCommit: (String, String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String
+    @State private var selectedIcon: String
+
+    init(title: String, initialName: String, initialIcon: String, confirmLabel: String, onCommit: @escaping (String, String) -> Void) {
+        self.title = title
+        self.confirmLabel = confirmLabel
+        self.onCommit = onCommit
+        _name = State(initialValue: initialName)
+        _selectedIcon = State(initialValue: initialIcon)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(title)
+                .font(.headline)
+
+            TextField("Folder name (e.g. Coding, Research, Personal)", text: $name)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { saveAndClose() }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Icon")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 5), spacing: 8) {
+                    ForEach(ConversationFolder.availableIcons, id: \.self) { icon in
+                        Button {
+                            selectedIcon = icon
+                        } label: {
+                            Image(systemName: icon)
+                                .font(.body)
+                                .frame(width: 34, height: 28)
+                                .background(selectedIcon == icon ? Color.accentColor.opacity(0.22) : Color.secondary.opacity(0.1))
+                                .foregroundStyle(selectedIcon == icon ? Color.accentColor : Color.primary)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button(confirmLabel) { saveAndClose() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(18)
+        .frame(width: 320)
+    }
+
+    private func saveAndClose() {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        onCommit(trimmed, selectedIcon)
+        dismiss()
+    }
+}
+
+private struct RenameSessionSheet: View {
+    let onCommit: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var titleText: String
+
+    init(initialTitle: String, onCommit: @escaping (String) -> Void) {
+        self.onCommit = onCommit
+        _titleText = State(initialValue: initialTitle)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Rename Conversation")
+                .font(.headline)
+            TextField("Conversation title", text: $titleText)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { saveAndClose() }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Save") { saveAndClose() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(titleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(18)
+        .frame(width: 320)
+    }
+
+    private func saveAndClose() {
+        let trimmed = titleText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        onCommit(trimmed)
+        dismiss()
     }
 }
