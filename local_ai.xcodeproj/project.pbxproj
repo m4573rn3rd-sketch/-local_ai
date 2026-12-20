@@ -16,6 +16,7 @@
 		A10000070000000000000001 /* QwenChatFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000080000000000000001 /* QwenChatFormatter.swift */; };
 		A10000080000000000000001 /* NativeLlamaEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000090000000000000001 /* NativeLlamaEngine.swift */; };
 		A10000090000000000000001 /* MemoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000100000000000000001 /* MemoryStore.swift */; };
+		A10000100000000000000001 /* MCPServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000110000000000000001 /* MCPServer.swift */; };
 		A10000990000000000000001 /* llama.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* llama.xcframework */; };
 		B10000020000000000000001 /* TerminalUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000020000000000000001 /* TerminalUI.swift */; };
 		B10000030000000000000001 /* Tools.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000030000000000000001 /* Tools.swift */; };
@@ -25,6 +26,7 @@
 		B10000070000000000000001 /* QwenChatFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000080000000000000001 /* QwenChatFormatter.swift */; };
 		B10000080000000000000001 /* NativeLlamaEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000090000000000000001 /* NativeLlamaEngine.swift */; };
 		B10000090000000000000001 /* MemoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000100000000000000001 /* MemoryStore.swift */; };
+		B10000100000000000000001 /* MCPServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000110000000000000001 /* MCPServer.swift */; };
 		B10000110000000000000001 /* CLIOptionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000110000000000000001 /* CLIOptionsTests.swift */; };
 		B10000120000000000000001 /* ToolsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000120000000000000001 /* ToolsTests.swift */; };
 		B10000130000000000000001 /* ChatClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000130000000000000001 /* ChatClientTests.swift */; };
@@ -58,6 +60,7 @@
 		C10000170000000000000001 /* QwenChatFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000080000000000000001 /* QwenChatFormatter.swift */; };
 		C10000180000000000000001 /* NativeLlamaEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000090000000000000001 /* NativeLlamaEngine.swift */; };
 		C10000190000000000000001 /* MemoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000100000000000000001 /* MemoryStore.swift */; };
+		C10000210000000000000001 /* MCPServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000110000000000000001 /* MCPServer.swift */; };
 		C10000980000000000000001 /* llama.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* llama.xcframework */; };
 		C10000990000000000000001 /* llama.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* llama.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
@@ -97,6 +100,7 @@
 		A20000080000000000000001 /* QwenChatFormatter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QwenChatFormatter.swift; sourceTree = "<group>"; };
 		A20000090000000000000001 /* NativeLlamaEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeLlamaEngine.swift; sourceTree = "<group>"; };
 		A20000100000000000000001 /* MemoryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryStore.swift; sourceTree = "<group>"; };
+		A20000110000000000000001 /* MCPServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MCPServer.swift; sourceTree = "<group>"; };
 		B20000000000000000000001 /* local_aiTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = local_aiTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B20000110000000000000001 /* CLIOptionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CLIOptionsTests.swift; sourceTree = "<group>"; };
 		B20000120000000000000001 /* ToolsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolsTests.swift; sourceTree = "<group>"; };
@@ -173,6 +177,7 @@
 				A20000020000000000000001 /* TerminalUI.swift */,
 				A20000030000000000000001 /* Tools.swift */,
 				A20000100000000000000001 /* MemoryStore.swift */,
+				A20000110000000000000001 /* MCPServer.swift */,
 				A20000040000000000000001 /* LlamaServer.swift */,
 				A20000050000000000000001 /* ChatClient.swift */,
 			);
@@ -350,6 +355,7 @@
 				A10000020000000000000001 /* TerminalUI.swift in Sources */,
 				A10000030000000000000001 /* Tools.swift in Sources */,
 				A10000090000000000000001 /* MemoryStore.swift in Sources */,
+				A10000100000000000000001 /* MCPServer.swift in Sources */,
 				A10000040000000000000001 /* LlamaServer.swift in Sources */,
 				A10000050000000000000001 /* ChatClient.swift in Sources */,
 			);
@@ -365,6 +371,7 @@
 				B10000020000000000000001 /* TerminalUI.swift in Sources */,
 				B10000030000000000000001 /* Tools.swift in Sources */,
 				B10000090000000000000001 /* MemoryStore.swift in Sources */,
+				B10000100000000000000001 /* MCPServer.swift in Sources */,
 				B10000040000000000000001 /* LlamaServer.swift in Sources */,
 				B10000050000000000000001 /* ChatClient.swift in Sources */,
 				B10000110000000000000001 /* CLIOptionsTests.swift in Sources */,
@@ -403,6 +410,7 @@
 				C10000120000000000000001 /* TerminalUI.swift in Sources */,
 				C10000130000000000000001 /* Tools.swift in Sources */,
 				C10000190000000000000001 /* MemoryStore.swift in Sources */,
+				C10000210000000000000001 /* MCPServer.swift in Sources */,
 				C10000140000000000000001 /* LlamaServer.swift in Sources */,
 				C10000150000000000000001 /* ChatClient.swift in Sources */,
 			);

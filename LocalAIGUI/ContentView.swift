@@ -1166,7 +1166,72 @@ struct SettingsSheetView: View {
                         .padding(6)
                     }
 
-                    // 4. External MCP Servers
+                    // 4. Built-in MCP Server (host your local GGUF model over MCP)
+                    GroupBox("Built-in MCP Server (Host Local Model)") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Serve your currently loaded local GGUF model and Markdown memory tools over Streamable-HTTP MCP (JSON-RPC 2.0 + /v1/chat/completions) directly from Local AI.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+
+                            HStack(spacing: 8) {
+                                Picker("Bind", selection: $viewModel.mcpServerHost) {
+                                    Text("LAN (0.0.0.0)").tag("0.0.0.0")
+                                    Text("Local Only (127.0.0.1)").tag("127.0.0.1")
+                                }
+                                .frame(width: 195)
+                                .disabled(viewModel.mcpServerRunning)
+
+                                TextField("Port", text: $viewModel.mcpServerPortText)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.caption.monospaced())
+                                    .frame(width: 72)
+                                    .disabled(viewModel.mcpServerRunning)
+
+                                SecureField("Optional Bearer API Key", text: $viewModel.mcpServerAPIKey)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.caption.monospaced())
+                                    .disabled(viewModel.mcpServerRunning)
+
+                                if viewModel.mcpServerRunning {
+                                    Button("Stop Server") {
+                                        viewModel.stopBuiltInMCPServer()
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .tint(.red)
+                                    .controlSize(.small)
+                                } else {
+                                    Button("Start Server") {
+                                        viewModel.startBuiltInMCPServer()
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                }
+                            }
+
+                            HStack(spacing: 8) {
+                                Circle()
+                                    .fill(viewModel.mcpServerRunning ? Color.green : Color.secondary.opacity(0.4))
+                                    .frame(width: 8, height: 8)
+                                Text(viewModel.mcpServerStatusMessage.isEmpty ? "Stopped" : viewModel.mcpServerStatusMessage)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(viewModel.mcpServerRunning ? .primary : .secondary)
+                                Spacer()
+                                if viewModel.mcpServerRunning {
+                                    Button("Copy URL") {
+                                        let host = viewModel.mcpServerHost == "0.0.0.0" ? "127.0.0.1" : viewModel.mcpServerHost
+                                        let urlStr = "http://\(host):\(viewModel.mcpServerPortText)/mcp"
+                                        NSPasteboard.general.clearContents()
+                                        NSPasteboard.general.setString(urlStr, forType: .string)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+                                }
+                            }
+                        }
+                        .padding(6)
+                    }
+
+                    // 5. External MCP Servers
                     GroupBox("External MCP Servers (Model Context Protocol)") {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("Connect to an external MCP server (for example http://localhost:8090/mcp or a LAN/remote MCP URL) to chat with the model it serves and inspect its MCP tools.")

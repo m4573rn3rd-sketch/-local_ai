@@ -612,4 +612,25 @@ final class MemoryStoreTests: XCTestCase {
         )
         XCTAssertFalse(gen.interrupted)
     }
+
+    func testBuiltInMCPServerAndClientIntegration() async throws {
+        let dir = tempDir.appendingPathComponent("mcp-mem")
+        let store = MemoryStore(directory: dir)
+        _ = try store.appendEntry(topic: nil, entry: "Built-in Swift MCP works")
+
+        let cfg = BuiltInMCPServerConfig(host: "127.0.0.1", port: 0, apiKey: "", serverName: "local-ai-mcp")
+        let server = BuiltInMCPServer(config: cfg, memoryStore: store) { nil }
+        try server.start()
+        defer { server.stop() }
+
+        let url = "http://127.0.0.1:\(server.boundPort)/mcp"
+        let clientCfg = MCPServerConfig(name: "Local MCP", url: url)
+        let status = await MCPClient.inspectServer(clientCfg)
+        XCTAssertTrue(status.isOnline)
+        XCTAssertTrue(status.serverInfo.contains("local-ai-mcp"))
+        XCTAssertEqual(status.discoveredTools.count, 4)
+
+        let out = try await MCPClient.callTool(server: clientCfg, name: "memory_read", arguments: [:])
+        XCTAssertTrue(out.contains("Built-in Swift MCP works"))
+    }
 }

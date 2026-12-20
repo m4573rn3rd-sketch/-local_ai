@@ -101,7 +101,7 @@ final class ManagedLlamaServer {
             proc.standardOutput = FileHandle.nullDevice
             let tempURL = FileManager.default.temporaryDirectory
                 .appendingPathComponent("local-ai-server-\(UUID().uuidString).log")
-            FileManager.default.createFile(atPath: tempURL.path, contents: nil)
+            _ = FileManager.default.createFile(atPath: tempURL.path, contents: nil)
             let handle = try FileHandle(forWritingTo: tempURL)
             proc.standardError = handle
             self.logFileURL = tempURL

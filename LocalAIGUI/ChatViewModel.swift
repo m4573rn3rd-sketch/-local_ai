@@ -133,6 +133,11 @@ final class ChatViewModel: ObservableObject {
     @Published private(set) var loadedModelDesc: String = ""
     @Published var customSystemPrompt: String = ChatViewModel.defaultSystemPrompt
     @Published var pendingApproval: PendingToolApproval?
+    @Published var mcpServerRunning: Bool = false
+    @Published var mcpServerHost: String = "0.0.0.0"
+    @Published var mcpServerPortText: String = "8090"
+    @Published var mcpServerAPIKey: String = ""
+    @Published var mcpServerStatusMessage: String = ""
 
     static let defaultSystemPrompt = "You are a helpful, concise, and accurate local AI assistant."
 
@@ -154,7 +159,32 @@ final class ChatViewModel: ObservableObject {
         }
         return mgr
     }()
-    private var engine: NativeLlamaActor?
+    private final class ThreadSafeEngineBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var current: (engine: NativeLlamaActor, modelName: String)?
+        func set(_ value: (engine: NativeLlamaActor, modelName: String)?) {
+            lock.lock()
+            current = value
+            lock.unlock()
+        }
+        func get() -> (engine: NativeLlamaActor, modelName: String)? {
+            lock.lock()
+            defer { lock.unlock() }
+            return current
+        }
+    }
+
+    private let mcpEngineBox = ThreadSafeEngineBox()
+    private var builtInMCPServer: BuiltInMCPServer?
+    private var engine: NativeLlamaActor? {
+        didSet {
+            if let eng = engine {
+                mcpEngineBox.set((eng, selectedModelURL?.lastPathComponent ?? "local-gguf"))
+            } else {
+                mcpEngineBox.set(nil)
+            }
+        }
+    }
     private var apiMessages: [[String: Any]] = []
     private var approvedTools: Set<String> = []
     private var activeTask: Task<Void, Never>?
@@ -790,7 +820,43 @@ final class ChatViewModel: ObservableObject {
         NSWorkspace.shared.open(modelsDir)
     }
 
+    func startBuiltInMCPServer() {
+        stopBuiltInMCPServer()
+        let portNum = UInt16(mcpServerPortText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 8090
+        let cfg = BuiltInMCPServerConfig(
+            host: mcpServerHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "0.0.0.0" : mcpServerHost,
+            port: portNum,
+            apiKey: mcpServerAPIKey.trimmingCharacters(in: .whitespacesAndNewlines),
+            serverName: "local-ai-mcp",
+            upstreamBaseURL: nil
+        )
+        let box = mcpEngineBox
+        let server = BuiltInMCPServer(config: cfg, memoryStore: memoryStore) {
+            box.get()
+        }
+        do {
+            try server.start()
+            builtInMCPServer = server
+            mcpServerRunning = true
+            let displayHost = (cfg.host == "0.0.0.0" || cfg.host.isEmpty) ? "127.0.0.1" : cfg.host
+            mcpServerStatusMessage = "Running at http://\(displayHost):\(server.boundPort)/mcp"
+        } catch {
+            mcpServerRunning = false
+            mcpServerStatusMessage = "Failed to start: \(error.localizedDescription)"
+        }
+    }
+
+    func stopBuiltInMCPServer() {
+        builtInMCPServer?.stop()
+        builtInMCPServer = nil
+        if mcpServerRunning {
+            mcpServerRunning = false
+            mcpServerStatusMessage = "MCP server stopped."
+        }
+    }
+
     func shutdownForTermination() {
+        stopBuiltInMCPServer()
         voice.shutdown()
         modelSwitchGeneration &+= 1
         modelSwitchTask?.cancel()

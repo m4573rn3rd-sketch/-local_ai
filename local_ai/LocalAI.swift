@@ -125,6 +125,11 @@ struct LocalAI {
             return
         }
 
+        if options.serveMCP {
+            await runMCPServerMode(options: options)
+            return
+        }
+
         let pipedInput = TerminalIO.readAllPipedStdin()
         let cliPrompt = options.promptParts.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         let singleShotPrompt: String?
@@ -434,5 +439,83 @@ struct LocalAI {
             }
         }
         TerminalIO.writeOut("\n")
+    }
+
+    static func runMCPServerMode(options: CLIOptions) async {
+        var loadedEngine: NativeLlamaActor? = nil
+        var loadedModelName: String = ""
+
+        #if os(macOS)
+        let defaultGPULayers: Int32 = 99
+        let accelLabel = "Metal"
+        #else
+        let defaultGPULayers: Int32 = 0
+        let accelLabel = "CPU"
+        #endif
+
+        if options.model != nil || options.mcpUpstreamURL == nil {
+            do {
+                let modelPath = try ModelStore.resolveModelPath(modelArg: options.model, modelsDir: options.modelsDir)
+                TerminalIO.writeOut("Loading \(modelPath.lastPathComponent) on \(accelLabel) for MCP server...\n")
+                loadedEngine = try NativeLlamaActor(
+                    modelPath: modelPath,
+                    ctxSize: options.ctxSize,
+                    gpuLayers: defaultGPULayers,
+                    verbose: options.verbose
+                )
+                loadedModelName = modelPath.lastPathComponent
+            } catch {
+                if options.mcpUpstreamURL == nil {
+                    TerminalIO.writeErr("Error: \(error.localizedDescription)\nPass --model /path/to/model.gguf or --mcp-upstream http://127.0.0.1:11434\n")
+                    exitProcess(1)
+                }
+            }
+        }
+
+        let cfg = BuiltInMCPServerConfig(
+            host: options.mcpHost,
+            port: options.mcpPort,
+            apiKey: options.mcpAPIKey,
+            serverName: "local-ai-mcp",
+            upstreamBaseURL: options.mcpUpstreamURL
+        )
+        let capturedEngine = loadedEngine
+        let capturedName = loadedModelName
+        let server = BuiltInMCPServer(config: cfg, memoryStore: .shared) {
+            guard let eng = capturedEngine else { return nil }
+            return (eng, capturedName)
+        }
+
+        let signals = SignalController()
+        signals.install(onTerminate: {
+            server.stop()
+            capturedEngine?.releaseResourcesSync()
+            NativeLlamaActor.shutdownBackend()
+        })
+        defer {
+            server.stop()
+            capturedEngine?.releaseResourcesSync()
+            NativeLlamaActor.shutdownBackend()
+        }
+
+        do {
+            try server.start()
+        } catch {
+            TerminalIO.writeErr("Failed to start MCP server: \(error.localizedDescription)\n")
+            exitProcess(1)
+        }
+
+        let modelDesc = !loadedModelName.isEmpty
+            ? "in-process \(loadedModelName) (\(accelLabel))"
+            : "upstream \(options.mcpUpstreamURL?.absoluteString ?? "none")"
+        TerminalIO.writeOut("Local AI MCP Server v\(AppMetadata.version) listening on http://\(cfg.host):\(server.boundPort)/mcp\n")
+        TerminalIO.writeOut("  Model backend: \(modelDesc)\n")
+        TerminalIO.writeOut("  Endpoints:     /mcp  |  /v1/models  |  /v1/chat/completions  |  /health\n")
+        TerminalIO.writeOut("  Auth:          \(cfg.apiKey.isEmpty ? "none (LAN/local)" : "Bearer token enabled")\n")
+        TerminalIO.writeOut("Press Control+C to stop.\n")
+
+        while server.isRunning {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
     }
 }

@@ -31,6 +31,11 @@ struct CLIOptions: Equatable {
     var verbose: Bool = false
     var showHelp: Bool = false
     var showVersion: Bool = false
+    var serveMCP: Bool = false
+    var mcpHost: String = "0.0.0.0"
+    var mcpPort: UInt16 = 8090
+    var mcpAPIKey: String = ""
+    var mcpUpstreamURL: URL? = nil
 
     static let defaultModelName = "Qwen3.5-4B-Q4_K_M.gguf"
 
@@ -98,6 +103,24 @@ struct CLIOptions: Equatable {
                 opts.listModels = true
             case "-v", "--verbose":
                 opts.verbose = true
+            case "--serve-mcp":
+                opts.serveMCP = true
+            case "--mcp-host":
+                opts.mcpHost = try requireValue(arg)
+            case "--mcp-port":
+                let val = try requireValue(arg)
+                guard let p = UInt16(val), p > 0 else {
+                    throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid --mcp-port: \(val)"])
+                }
+                opts.mcpPort = p
+            case "--mcp-api-key":
+                opts.mcpAPIKey = try requireValue(arg)
+            case "--mcp-upstream":
+                let raw = try requireValue(arg)
+                guard let parsed = URL(string: raw), parsed.scheme != nil, parsed.host != nil else {
+                    throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid --mcp-upstream URL: \(raw)"])
+                }
+                opts.mcpUpstreamURL = parsed
             case "--":
                 opts.promptParts.append(contentsOf: args[(i + 1)...])
                 return opts
@@ -132,6 +155,11 @@ struct CLIOptions: Equatable {
           --hide-thinking           Allow thinking internally but hide trace
           --no-stats                Hide token/sec stats
           --list-models             List available .gguf models and exit
+          --serve-mcp               Run built-in Streamable-HTTP MCP server
+          --mcp-host <ip>           MCP server bind address (default: 0.0.0.0)
+          --mcp-port <port>         MCP server port (default: 8090)
+          --mcp-api-key <key>       Optional Bearer token for MCP server auth
+          --mcp-upstream <url>      Optional upstream OpenAI/Ollama base URL
           -v, --verbose             Show raw llama-server logs
           -V, --version             Show version and developer info
           -h, --help                Show this help
