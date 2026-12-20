@@ -107,4 +107,73 @@ final class MemoryStoreTests: XCTestCase {
         let forgetObj = try decodeJSON(forgetRes)
         XCTAssertEqual(forgetObj["removed_lines"] as? Int, 1)
     }
+
+    func testChatHistorySessionsToolLogAndImportExport() throws {
+        let historyDir = tempDir.appendingPathComponent("history")
+        let historyStore = ChatHistoryStore(directory: historyDir)
+
+        // 1. Session upsert & delete
+        let messages = [
+            PersistedChatMessage(role: .user, content: "Hello Local AI"),
+            PersistedChatMessage(role: .assistant, content: "Hi! How can I help?", thinking: "Greet warmly."),
+            PersistedChatMessage(role: .tool, content: "Saved memory to MEMORY.md", toolName: "save_memory")
+        ]
+        let session = SavedChatSession(title: "Greeting Chat", modelName: "Qwen3.5-4B-Q4_K_M.gguf", messages: messages)
+        let afterUpsert = historyStore.upsertSession(session)
+        XCTAssertEqual(afterUpsert.sessions.count, 1)
+        XCTAssertEqual(afterUpsert.sessions.first?.title, "Greeting Chat")
+        XCTAssertEqual(afterUpsert.sessions.first?.messages.count, 3)
+
+        // 2. Tool execution history append & clear
+        let rec = ToolExecutionRecord(
+            toolName: "save_memory",
+            preview: "entry=\"Likes Swift\"",
+            status: "Auto-approved",
+            summary: "Saved memory to MEMORY.md"
+        )
+        let afterTool = historyStore.appendToolRecord(rec)
+        XCTAssertEqual(afterTool.toolRecords.count, 1)
+        XCTAssertEqual(afterTool.toolRecords.first?.toolName, "save_memory")
+
+        let afterClearTools = historyStore.clearToolRecords()
+        XCTAssertTrue(afterClearTools.toolRecords.isEmpty)
+
+        // 3. Delete session
+        let afterDelete = historyStore.deleteSession(id: session.id)
+        XCTAssertTrue(afterDelete.sessions.isEmpty)
+
+        // 4. JSON export & import round-trip
+        let jsonData = try ChatHistoryStore.exportJSON(
+            messages: messages,
+            modelName: "Qwen3.5-4B-Q4_K_M.gguf",
+            title: "Exported JSON Session"
+        )
+        let jsonURL = tempDir.appendingPathComponent("chat.json")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        try jsonData.write(to: jsonURL)
+        let importedJSON = try ChatHistoryStore.importMessages(from: jsonURL)
+        XCTAssertEqual(importedJSON.title, "Exported JSON Session")
+        XCTAssertEqual(importedJSON.messages.count, 3)
+        XCTAssertEqual(importedJSON.messages[0].role, .user)
+        XCTAssertEqual(importedJSON.messages[1].thinking, "Greet warmly.")
+        XCTAssertEqual(importedJSON.messages[2].toolName, "save_memory")
+
+        // 5. Markdown export & import round-trip
+        let mdText = ChatHistoryStore.exportMarkdown(messages: messages, modelName: "Qwen3.5-4B-Q4_K_M.gguf")
+        XCTAssertTrue(mdText.contains("## User"))
+        XCTAssertTrue(mdText.contains("## Assistant"))
+        XCTAssertTrue(mdText.contains("## Tool (`save_memory`)"))
+
+        let mdURL = tempDir.appendingPathComponent("chat.md")
+        try mdText.write(to: mdURL, atomically: true, encoding: .utf8)
+        let importedMD = try ChatHistoryStore.importMessages(from: mdURL)
+        XCTAssertEqual(importedMD.title, "chat")
+        XCTAssertEqual(importedMD.messages.count, 3)
+        XCTAssertEqual(importedMD.messages[0].role, .user)
+        XCTAssertEqual(importedMD.messages[0].content, "Hello Local AI")
+        XCTAssertEqual(importedMD.messages[1].role, .assistant)
+        XCTAssertTrue(importedMD.messages[1].content.contains("Hi! How can I help?"))
+        XCTAssertEqual(importedMD.messages[2].role, .tool)
+        XCTAssertEqual(importedMD.messages[2].toolName, "save_memory")
+    }
 }

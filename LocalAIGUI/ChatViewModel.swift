@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ChatMessageItem: Identifiable {
     enum Role {
@@ -42,12 +43,17 @@ final class ChatViewModel: ObservableObject {
         }
     }
     @Published var memoryFiles: [MemoryFileInfo] = []
+    @Published var savedSessions: [SavedChatSession] = []
+    @Published var toolHistory: [ToolExecutionRecord] = []
     @Published var showMemorySheet: Bool = false
     @Published var showSettingsSheet: Bool = false
+    @Published var showHistorySheet: Bool = false
+    @Published var showHelpSheet: Bool = false
     @Published var temperature: Double = 0.7
     @Published var pendingApproval: PendingToolApproval?
 
     let memoryStore: MemoryStore
+    let historyStore: ChatHistoryStore
     let modelsDir = expandPath("~/Downloads/source/llm_modles")
     lazy var downloader: ModelDownloadManager = {
         let mgr = ModelDownloadManager(modelsDir: modelsDir)
@@ -61,10 +67,18 @@ final class ChatViewModel: ObservableObject {
     private var apiMessages: [[String: Any]] = []
     private var approvedTools: Set<String> = []
     private var activeTask: Task<Void, Never>?
+    private var currentSessionID = UUID()
+    private var currentSessionCreatedAt = Date()
 
-    init(memoryStore: MemoryStore = .shared, autoLoadModel: Bool = true) {
+    init(
+        memoryStore: MemoryStore = .shared,
+        historyStore: ChatHistoryStore = .shared,
+        autoLoadModel: Bool = true
+    ) {
         self.memoryStore = memoryStore
+        self.historyStore = historyStore
         refreshMemoryFiles()
+        refreshHistory()
         apiMessages = [ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: enableTools, memoryStore: memoryStore)]
         refreshModels()
         if autoLoadModel {
@@ -73,6 +87,166 @@ final class ChatViewModel: ObservableObject {
             } else {
                 modelStatus = "No .gguf model found — click Open GGUF"
             }
+        }
+    }
+
+    func refreshHistory() {
+        let archive = historyStore.loadArchive()
+        savedSessions = archive.sessions
+        toolHistory = archive.toolRecords
+    }
+
+    func persistCurrentSession() {
+        let persisted = messages.map { m -> PersistedChatMessage in
+            let role: PersistedChatMessage.Role
+            switch m.role {
+            case .user: role = .user
+            case .assistant: role = .assistant
+            case .tool: role = .tool
+            case .error: role = .error
+            }
+            return PersistedChatMessage(
+                id: m.id,
+                role: role,
+                content: m.content,
+                thinking: m.thinking,
+                stats: m.stats,
+                toolName: m.toolName
+            )
+        }
+        guard !persisted.isEmpty else { return }
+        let firstUser = persisted.first(where: { $0.role == .user })?.content ?? "Conversation"
+        let title = String(firstUser.replacingOccurrences(of: "\n", with: " ").prefix(64))
+        let modelName = selectedModelURL?.lastPathComponent ?? "Local AI"
+        let session = SavedChatSession(
+            id: currentSessionID,
+            title: title.isEmpty ? "Conversation" : title,
+            createdAt: currentSessionCreatedAt,
+            updatedAt: Date(),
+            modelName: modelName,
+            messages: persisted
+        )
+        let archive = historyStore.upsertSession(session)
+        savedSessions = archive.sessions
+    }
+
+    func restoreSession(_ session: SavedChatSession) {
+        stopGenerating()
+        persistCurrentSession()
+        currentSessionID = session.id
+        currentSessionCreatedAt = session.createdAt
+        messages = session.messages.map { pm in
+            let role: ChatMessageItem.Role
+            switch pm.role {
+            case .user: role = .user
+            case .assistant: role = .assistant
+            case .tool: role = .tool
+            case .error: role = .error
+            }
+            return ChatMessageItem(
+                role: role,
+                content: pm.content,
+                thinking: pm.thinking,
+                stats: pm.stats,
+                toolName: pm.toolName
+            )
+        }
+        rebuildAPIMessagesFromUI()
+        if let eng = engine {
+            Task { await eng.resetCache() }
+        }
+    }
+
+    func deleteSavedSession(id: UUID) {
+        let archive = historyStore.deleteSession(id: id)
+        savedSessions = archive.sessions
+    }
+
+    func clearToolHistory() {
+        let archive = historyStore.clearToolRecords()
+        toolHistory = archive.toolRecords
+    }
+
+    func resetSessionToolApprovals() {
+        approvedTools.removeAll()
+    }
+
+    private func rebuildAPIMessagesFromUI() {
+        var rebuilt: [[String: Any]] = [
+            ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: enableTools, memoryStore: memoryStore)
+        ]
+        for msg in messages {
+            switch msg.role {
+            case .user:
+                rebuilt.append(["role": "user", "content": msg.content])
+            case .assistant:
+                if !msg.content.isEmpty {
+                    rebuilt.append(["role": "assistant", "content": msg.content])
+                }
+            case .tool, .error:
+                break
+            }
+        }
+        apiMessages = rebuilt
+    }
+
+    func importConversationPanel() {
+        let panel = NSOpenPanel()
+        panel.title = "Import Conversation (.md or .json)"
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = [UTType.json, UTType.plainText, UTType(filenameExtension: "md") ?? .plainText]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let (title, imported) = try ChatHistoryStore.importMessages(from: url)
+            guard !imported.isEmpty else { return }
+            let session = SavedChatSession(
+                title: title,
+                modelName: selectedModelURL?.lastPathComponent ?? "Imported",
+                messages: imported
+            )
+            let archive = historyStore.upsertSession(session)
+            savedSessions = archive.sessions
+            restoreSession(session)
+        } catch {
+            messages.append(ChatMessageItem(role: .error, content: "Import failed: \(error.localizedDescription)"))
+        }
+    }
+
+    func exportConversationPanel(messagesToExport: [PersistedChatMessage]? = nil, defaultTitle: String? = nil) {
+        let items: [PersistedChatMessage] = messagesToExport ?? messages.map { m in
+            let r: PersistedChatMessage.Role
+            switch m.role {
+            case .user: r = .user
+            case .assistant: r = .assistant
+            case .tool: r = .tool
+            case .error: r = .error
+            }
+            return PersistedChatMessage(id: m.id, role: r, content: m.content, thinking: m.thinking, stats: m.stats, toolName: m.toolName)
+        }
+        guard !items.isEmpty else { return }
+
+        let panel = NSSavePanel()
+        panel.title = "Export Conversation"
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyyMMdd-HHmmss"
+        let baseName = defaultTitle?.replacingOccurrences(of: "/", with: "-") ?? "local-ai-chat-\(fmt.string(from: Date()))"
+        panel.nameFieldStringValue = "\(baseName).md"
+        panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText, UTType.json]
+        panel.canCreateDirectories = true
+
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let modelName = selectedModelURL?.lastPathComponent ?? "Local AI"
+        do {
+            if url.pathExtension.lowercased() == "json" {
+                let data = try ChatHistoryStore.exportJSON(messages: items, modelName: modelName, title: baseName)
+                try data.write(to: url, options: .atomic)
+            } else {
+                let md = ChatHistoryStore.exportMarkdown(messages: items, modelName: modelName)
+                try md.write(to: url, atomically: true, encoding: .utf8)
+            }
+        } catch {
+            messages.append(ChatMessageItem(role: .error, content: "Export failed: \(error.localizedDescription)"))
         }
     }
 
@@ -187,6 +361,9 @@ final class ChatViewModel: ObservableObject {
 
     func clearConversation() {
         stopGenerating()
+        persistCurrentSession()
+        currentSessionID = UUID()
+        currentSessionCreatedAt = Date()
         messages.removeAll()
         approvedTools.removeAll()
         refreshMemoryFiles()
@@ -242,6 +419,7 @@ final class ChatViewModel: ObservableObject {
             await MainActor.run {
                 self.isGenerating = false
                 self.activeTask = nil
+                self.persistCurrentSession()
             }
         }
     }
@@ -323,12 +501,13 @@ final class ChatViewModel: ObservableObject {
                         parsedArgs = [:]
                     }
 
+                    let preview = LocalTools.formatPreview(name: tc.name, args: parsedArgs)
+                    let wasAutoApproved = approvedTools.contains(tc.name)
+                        || (autoApproveMemory && LocalTools.memoryToolNames.contains(tc.name))
                     let decision: LocalTools.ConfirmationDecision
-                    if approvedTools.contains(tc.name)
-                        || (autoApproveMemory && LocalTools.memoryToolNames.contains(tc.name)) {
+                    if wasAutoApproved {
                         decision = .allow
                     } else {
-                        let preview = LocalTools.formatPreview(name: tc.name, args: parsedArgs)
                         decision = await withCheckedContinuation { cont in
                             self.pendingApproval = PendingToolApproval(
                                 name: tc.name,
@@ -340,6 +519,9 @@ final class ChatViewModel: ObservableObject {
 
                     switch decision {
                     case .quit:
+                        toolHistory = historyStore.appendToolRecord(
+                            ToolExecutionRecord(toolName: tc.name, preview: tc.arguments, status: "Cancelled", summary: "User cancelled tool execution")
+                        ).toolRecords
                         apiMessages.append([
                             "role": "tool",
                             "tool_call_id": tc.id,
@@ -347,6 +529,9 @@ final class ChatViewModel: ObservableObject {
                         ])
                         return
                     case .deny:
+                        toolHistory = historyStore.appendToolRecord(
+                            ToolExecutionRecord(toolName: tc.name, preview: tc.arguments, status: "Denied", summary: "Denied by user")
+                        ).toolRecords
                         messages.append(ChatMessageItem(role: .tool, content: "Denied by user", toolName: tc.name))
                         apiMessages.append([
                             "role": "tool",
@@ -361,6 +546,14 @@ final class ChatViewModel: ObservableObject {
                         let (resultStr, summary) = await Task.detached(priority: .userInitiated) {
                             LocalTools.execute(name: toolName, args: parsedArgs, memoryStore: store)
                         }.value
+                        toolHistory = historyStore.appendToolRecord(
+                            ToolExecutionRecord(
+                                toolName: toolName,
+                                preview: tc.arguments,
+                                status: wasAutoApproved ? "Auto-approved" : "Allowed",
+                                summary: summary
+                            )
+                        ).toolRecords
                         if LocalTools.memoryToolNames.contains(toolName) {
                             refreshMemoryFiles()
                             refreshSystemMessage()

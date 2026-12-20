@@ -33,6 +33,7 @@ struct LocalAIGUIApp: App {
                     let vm = viewModel
                     appDelegate.onWillTerminate = {
                         MainActor.assumeIsolated {
+                            vm.persistCurrentSession()
                             vm.shutdownForTermination()
                         }
                     }
@@ -40,6 +41,7 @@ struct LocalAIGUIApp: App {
         }
         .defaultSize(width: 860, height: 640)
         .commands {
+            // App Menu: About & Settings
             CommandGroup(replacing: .appInfo) {
                 Button("About \(AppMetadata.appName)") {
                     let credits = NSMutableAttributedString(
@@ -66,23 +68,95 @@ struct LocalAIGUIApp: App {
                 .keyboardShortcut(",", modifiers: .command)
             }
 
+            // File Menu: New Chat, Import, Export, Settings
             CommandGroup(after: .newItem) {
-                Button("Memory Files (.md)") {
+                Button("New Conversation") {
+                    viewModel.clearConversation()
+                }
+                .keyboardShortcut("k", modifiers: .command)
+
+                Divider()
+
+                Button("Import Conversation…") {
+                    viewModel.importConversationPanel()
+                }
+                .keyboardShortcut("i", modifiers: .command)
+
+                Button("Export Conversation…") {
+                    viewModel.exportConversationPanel()
+                }
+                .keyboardShortcut("e", modifiers: .command)
+                .disabled(viewModel.messages.isEmpty)
+
+                Divider()
+
+                Button("Open GGUF Model…") {
+                    viewModel.pickModelFile()
+                }
+                .keyboardShortcut("o", modifiers: .command)
+
+                Button("Settings & Models…") {
+                    viewModel.refreshModels()
+                    viewModel.showSettingsSheet = true
+                }
+            }
+
+            // Tools Menu: History, Memory, Toggles, Approvals
+            CommandMenu("Tools") {
+                Button("History…") {
+                    viewModel.persistCurrentSession()
+                    viewModel.refreshHistory()
+                    viewModel.showHistorySheet = true
+                }
+                .keyboardShortcut("y", modifiers: .command)
+
+                Divider()
+
+                Button("Memory Files (.md)…") {
                     viewModel.refreshMemoryFiles()
                     viewModel.showMemorySheet = true
                 }
                 .keyboardShortcut("m", modifiers: .command)
 
-                Button("Clear Conversation") {
-                    viewModel.clearConversation()
+                Button("Open Memory Folder in Finder") {
+                    viewModel.openMemoryFolderInFinder()
                 }
-                .keyboardShortcut("k", modifiers: .command)
+
+                Divider()
+
+                Toggle("Enable Local Tool-Calling", isOn: $viewModel.enableTools)
+                Toggle("Enable Thinking / Reasoning Mode", isOn: $viewModel.enableThinking)
+                Toggle("Auto-Approve Markdown Memory Saves", isOn: $viewModel.autoApproveMemory)
+
+                Button("Reset Session Tool Approvals") {
+                    viewModel.resetSessionToolApprovals()
+                }
+
+                Divider()
 
                 Button("Stop Generating") {
                     viewModel.stopGenerating()
                 }
                 .keyboardShortcut(".", modifiers: .command)
                 .disabled(!viewModel.isGenerating)
+            }
+
+            // Help Menu: Native Help Guide + GitHub Wiki
+            CommandGroup(replacing: .help) {
+                Button("Local AI Help") {
+                    viewModel.showHelpSheet = true
+                }
+                .keyboardShortcut("?", modifiers: .command)
+
+                Button("Open GitHub Wiki") {
+                    if let url = URL(string: "https://github.com/m4573rn3rd-sketch/-local_ai/wiki") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+
+                Button("Open LocalAI Memory Folder") {
+                    viewModel.openMemoryFolderInFinder()
+                }
             }
         }
     }

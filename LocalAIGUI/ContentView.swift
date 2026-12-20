@@ -78,6 +78,12 @@ struct ContentView: View {
         .sheet(isPresented: $viewModel.showSettingsSheet) {
             SettingsSheetView(viewModel: viewModel, downloader: viewModel.downloader)
         }
+        .sheet(isPresented: $viewModel.showHistorySheet) {
+            HistorySheetView(viewModel: viewModel)
+        }
+        .sheet(isPresented: $viewModel.showHelpSheet) {
+            HelpSheetView(viewModel: viewModel)
+        }
         .sheet(item: $viewModel.pendingApproval) { approval in
             ToolApprovalSheet(
                 approval: approval,
@@ -801,5 +807,324 @@ private struct ModelCatalogRow: View {
         .padding(10)
         .background(Color(nsColor: .controlBackgroundColor))
         .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+// MARK: - Tools -> History Sheet (Saved Conversations & Tool Execution Log)
+
+struct HistorySheetView: View {
+    @ObservedObject var viewModel: ChatViewModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var selectedTab: Int = 0
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("History")
+                        .font(.title3.weight(.semibold))
+                    Text("Resume past conversations, export transcripts, or review tool calls.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button {
+                    dismiss()
+                    viewModel.importConversationPanel()
+                } label: {
+                    Label("Import…", systemImage: "square.and.arrow.down")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(14)
+
+            Picker("History View", selection: $selectedTab) {
+                Text("Conversations (\(viewModel.savedSessions.count))").tag(0)
+                Text("Tool Calls (\(viewModel.toolHistory.count))").tag(1)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 10)
+
+            Divider()
+
+            if selectedTab == 0 {
+                if viewModel.savedSessions.isEmpty {
+                    VStack(spacing: 8) {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.largeTitle)
+                            .foregroundStyle(.secondary)
+                        Text("No saved conversations yet")
+                            .font(.headline)
+                        Text("Chats are saved automatically after each reply, or use File → Import to load a .md / .json transcript.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 360)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 8) {
+                            ForEach(viewModel.savedSessions) { session in
+                                HStack(spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(session.title)
+                                            .font(.subheadline.weight(.semibold))
+                                            .lineLimit(1)
+                                        Text("\(session.modelName) • \(session.messages.count) messages • \(session.updatedAt.formatted(date: .abbreviated, time: .shortened))")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Button("Resume") {
+                                        viewModel.restoreSession(session)
+                                        dismiss()
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+
+                                    Button {
+                                        viewModel.exportConversationPanel(
+                                            messagesToExport: session.messages,
+                                            defaultTitle: session.title
+                                        )
+                                    } label: {
+                                        Image(systemName: "square.and.arrow.up")
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .help("Export session")
+
+                                    Button(role: .destructive) {
+                                        viewModel.deleteSavedSession(id: session.id)
+                                    } label: {
+                                        Image(systemName: "trash")
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .help("Delete session")
+                                }
+                                .padding(10)
+                                .background(Color(nsColor: .controlBackgroundColor))
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                            }
+                        }
+                        .padding(14)
+                    }
+                }
+            } else {
+                if viewModel.toolHistory.isEmpty {
+                    VStack(spacing: 8) {
+                        Image(systemName: "wrench.and.screwdriver")
+                            .font(.largeTitle)
+                            .foregroundStyle(.secondary)
+                        Text("No tool calls recorded yet")
+                            .font(.headline)
+                        Text("Every shell command, file read/write, and Markdown memory update will be logged here.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    VStack(spacing: 0) {
+                        ScrollView {
+                            LazyVStack(spacing: 8) {
+                                ForEach(viewModel.toolHistory) { rec in
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack {
+                                            Text(rec.toolName)
+                                                .font(.caption.monospaced().weight(.semibold))
+                                            Text(rec.status)
+                                                .font(.caption2.weight(.medium))
+                                                .foregroundStyle(statusColor(rec.status))
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 1)
+                                                .background(statusColor(rec.status).opacity(0.15))
+                                                .clipShape(Capsule())
+                                            Spacer()
+                                            Text(rec.timestamp.formatted(date: .abbreviated, time: .shortened))
+                                                .font(.caption2)
+                                                .foregroundStyle(.tertiary)
+                                        }
+                                        Text(rec.summary)
+                                            .font(.caption)
+                                            .foregroundStyle(.primary)
+                                        if !rec.preview.isEmpty && rec.preview != "{}" {
+                                            Text(rec.preview)
+                                                .font(.caption2.monospaced())
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(2)
+                                                .textSelection(.enabled)
+                                        }
+                                    }
+                                    .padding(10)
+                                    .background(Color(nsColor: .controlBackgroundColor))
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                }
+                            }
+                            .padding(14)
+                        }
+                        Divider()
+                        HStack {
+                            Spacer()
+                            Button("Clear Tool Log", role: .destructive) {
+                                viewModel.clearToolHistory()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                        .padding(10)
+                    }
+                }
+            }
+        }
+        .frame(width: 660, height: 500)
+        .onAppear {
+            viewModel.refreshHistory()
+        }
+    }
+
+    private func statusColor(_ status: String) -> Color {
+        switch status {
+        case "Allowed": return .green
+        case "Auto-approved": return .blue
+        case "Denied": return .orange
+        default: return .secondary
+        }
+    }
+}
+
+// MARK: - Help -> Local AI Help Sheet
+
+struct HelpSheetView: View {
+    @ObservedObject var viewModel: ChatViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                HStack(spacing: 10) {
+                    Image(systemName: "questionmark.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(Color.accentColor)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Local AI Help & Guide")
+                            .font(.title3.weight(.semibold))
+                        Text("Native Apple Silicon Metal AI • v\(AppMetadata.version) by \(AppMetadata.developerName)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Button("Close") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(16)
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    GroupBox("Models & Downloads (Settings ⌘,)") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("• Switch between downloaded .gguf models anytime from the top toolbar picker or File → Open GGUF Model (⌘O).")
+                            Text("• Open File → Settings & Models (⌘,) to download Qwen 3.5, Microsoft Phi-4-mini, Google Gemma 3n (E2B / E4B), Gemma 3, Llama 3.2, or any custom Hugging Face .gguf URL.")
+                            Text("• Local AI automatically detects each model's native chat template (Qwen/ChatML, Gemma, Phi-4, Llama 3) and adjusts context size safely for 8 GB unified-memory Macs.")
+                        }
+                        .font(.callout)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(6)
+                    }
+
+                    GroupBox("Persistent Markdown (.md) Memory (⌘M)") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("• Notes are stored as plain Markdown files inside ~/Documents/LocalAI/memory/ (default MEMORY.md plus custom topic .md files).")
+                            Text("• Ask the AI \"remember that...\" or open Tools → Memory Files (⌘M) to view, create, edit, or delete .md notes manually.")
+                            Text("• Both LocalAI.app and the local-ai CLI share the exact same memory folder.")
+                        }
+                        .font(.callout)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(6)
+                    }
+
+                    GroupBox("Tools, History, Import & Export") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("• File → Import Conversation (⌘I) loads saved .md or .json transcripts so you can continue chatting right where you left off.")
+                            Text("• File → Export Conversation (⌘E) saves your chat as clean Markdown (.md) or JSON (.json).")
+                            Text("• Tools → History (⌘Y) lets you resume past chat sessions and audit every local tool execution.")
+                            Text("• Shell commands (run_command) and file writes (write_file) always prompt for your explicit approval before running.")
+                        }
+                        .font(.callout)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(6)
+                    }
+
+                    GroupBox("Keyboard Shortcuts") {
+                        Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 6) {
+                            ShortcutRow(keys: "⌘ ,", desc: "Open Settings & Model Downloads")
+                            ShortcutRow(keys: "⌘ M", desc: "Open Markdown (.md) Memory Manager")
+                            ShortcutRow(keys: "⌘ Y", desc: "Open Conversation & Tool History")
+                            ShortcutRow(keys: "⌘ I", desc: "Import Conversation (.md / .json)")
+                            ShortcutRow(keys: "⌘ E", desc: "Export Conversation (.md / .json)")
+                            ShortcutRow(keys: "⌘ O", desc: "Open Local .gguf Model File")
+                            ShortcutRow(keys: "⌘ K", desc: "Start New Conversation (saves current to History)")
+                            ShortcutRow(keys: "⌘ .", desc: "Stop Generating Current Reply")
+                            ShortcutRow(keys: "⌘ ?", desc: "Show Local AI Help")
+                        }
+                        .padding(6)
+                    }
+                }
+                .padding(16)
+            }
+
+            Divider()
+
+            HStack {
+                Button {
+                    if let url = URL(string: "https://github.com/m4573rn3rd-sketch/-local_ai/wiki") {
+                        NSWorkspace.shared.open(url)
+                    }
+                } label: {
+                    Label("Open GitHub Wiki", systemImage: "safari")
+                }
+
+                Button {
+                    viewModel.openMemoryFolderInFinder()
+                } label: {
+                    Label("Open Memory Folder", systemImage: "folder")
+                }
+
+                Spacer()
+
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(14)
+        }
+        .frame(width: 640, height: 560)
+    }
+}
+
+private struct ShortcutRow: View {
+    let keys: String
+    let desc: String
+
+    var body: some View {
+        GridRow {
+            Text(keys)
+                .font(.caption.monospaced().weight(.semibold))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2)
+                .background(Color.secondary.opacity(0.18))
+                .clipShape(RoundedRectangle(cornerRadius: 5))
+            Text(desc)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
     }
 }
