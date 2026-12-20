@@ -3,6 +3,46 @@ import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum AppAppearance: String, CaseIterable, Identifiable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .system: return "System"
+        case .light: return "Light"
+        case .dark: return "Dark"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max.fill"
+        case .dark: return "moon.fill"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+
+    var nsAppearance: NSAppearance? {
+        switch self {
+        case .system: return nil
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
 struct ChatMessageItem: Identifiable {
     enum Role {
         case user
@@ -41,6 +81,18 @@ final class ChatViewModel: ObservableObject {
     @Published var autoApproveMemory: Bool = UserDefaults.standard.object(forKey: "local_ai_auto_approve_memory") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(autoApproveMemory, forKey: "local_ai_auto_approve_memory")
+        }
+    }
+    @Published var appearance: AppAppearance = {
+        if let raw = UserDefaults.standard.string(forKey: "local_ai_appearance"),
+           let parsed = AppAppearance(rawValue: raw) {
+            return parsed
+        }
+        return .system
+    }() {
+        didSet {
+            UserDefaults.standard.set(appearance.rawValue, forKey: "local_ai_appearance")
+            applyAppearance()
         }
     }
     @Published var memoryFiles: [MemoryFileInfo] = []
@@ -87,6 +139,8 @@ final class ChatViewModel: ObservableObject {
     private var apiMessages: [[String: Any]] = []
     private var approvedTools: Set<String> = []
     private var activeTask: Task<Void, Never>?
+    private var modelSwitchTask: Task<Void, Never>?
+    private var modelSwitchGeneration: UInt64 = 0
     private var currentSessionCreatedAt = Date()
     private var currentSessionFolderID: UUID? = nil
 
@@ -107,16 +161,34 @@ final class ChatViewModel: ObservableObject {
         }
         refreshMemoryFiles()
         refreshHistory()
+        applyAppearance()
         apiMessages = [ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: enableTools, memoryStore: memoryStore)]
         refreshModels()
         if autoLoadModel {
             if let initial = selectedModelURL {
-                activeSelection = .local(initial)
-                loadModel(url: initial)
+                selectModel(.local(initial))
             } else {
                 modelStatus = "No .gguf model found — click Open GGUF or select an External API"
             }
         }
+    }
+
+    func applyAppearance() {
+        NSApp?.appearance = appearance.nsAppearance
+    }
+
+    func toggleLightDarkAppearance() {
+        let isCurrentlyDark: Bool
+        switch appearance {
+        case .dark:
+            isCurrentlyDark = true
+        case .light:
+            isCurrentlyDark = false
+        case .system:
+            let match = NSApp?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
+            isCurrentlyDark = (match == .darkAqua)
+        }
+        appearance = isCurrentlyDark ? .light : .dark
     }
 
     var activeModelDisplayName: String {
@@ -136,21 +208,111 @@ final class ChatViewModel: ObservableObject {
     }
 
     func selectModel(_ selection: ModelSelection) {
+        modelSwitchGeneration &+= 1
+        let switchID = modelSwitchGeneration
+
+        // 1. Immediately abort any running generation and capture in-flight tasks to await sequentially
+        engine?.requestAbort()
+        let priorGenTask = activeTask
+        stopGenerating()
+        let priorSwitchTask = modelSwitchTask
+        priorSwitchTask?.cancel()
+
+        activeSelection = selection
+        isLoadingModel = true
         switch selection {
         case .local(let url):
-            activeSelection = .local(url)
             selectedModelURL = url
-            loadModel(url: url)
+            modelStatus = "Stopping previous model…"
         case .external(let provider):
-            stopGenerating()
-            // Free local Metal GPU memory immediately when switching to a cloud API
-            let previousEngine = engine
-            engine = nil
-            previousEngine?.releaseResourcesSync()
-            isLoadingModel = false
             selectedModelURL = nil
-            activeSelection = .external(provider)
-            refreshExternalAPIStatus()
+            modelStatus = "Unloading local model for \(provider.displayName)…"
+        }
+
+        // 2. Serialize stop -> wait -> unload old Metal model -> load next model
+        // Guarantees at most ONE GGUF model is ever allocated in Apple Silicon unified memory!
+        modelSwitchTask = Task { [weak self] in
+            await priorGenTask?.value
+            await priorSwitchTask?.value
+
+            guard let self else { return }
+
+            // Unload existing Metal model completely off the main thread before allocating anything new
+            if let previousEngine = self.engine {
+                self.engine = nil
+                await Task.detached(priority: .userInitiated) {
+                    previousEngine.releaseResourcesSync()
+                }.value
+            }
+
+            // If another switch superseded us while we were unloading, stop here
+            guard switchID == self.modelSwitchGeneration else { return }
+
+            switch selection {
+            case .external:
+                self.isLoadingModel = false
+                self.refreshExternalAPIStatus()
+
+            case .local(let url):
+                self.modelStatus = "Loading \(url.lastPathComponent) on Metal…"
+                // Give Metal a brief moment to reclaim freed GPU heaps on 8 GB unified-memory Macs
+                try? await Task.sleep(nanoseconds: 80_000_000)
+                guard switchID == self.modelSwitchGeneration else { return }
+
+                let fileBytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                let physicalGB = Double(ProcessInfo.processInfo.physicalMemory) / pow(1024.0, 3.0)
+                let chosenCtx = (physicalGB <= 9.0 && Double(fileBytes) > 3.6 * pow(1024.0, 3.0)) ? 2048 : 4096
+
+                do {
+                    let (loaded, desc) = try await Task.detached(priority: .userInitiated) {
+                        let actor = try NativeLlamaActor(modelPath: url, ctxSize: chosenCtx, gpuLayers: 99, verbose: false)
+                        let d = await actor.modelDescription()
+                        return (actor, d)
+                    }.value
+
+                    // If the user switched models again while this model was loading, free it immediately
+                    guard switchID == self.modelSwitchGeneration else {
+                        await Task.detached(priority: .userInitiated) {
+                            loaded.releaseResourcesSync()
+                        }.value
+                        return
+                    }
+
+                    self.engine = loaded
+                    self.selectedModelURL = url
+                    self.activeSelection = .local(url)
+                    self.isLoadingModel = false
+                    self.modelStatus = "\(url.lastPathComponent) (\(desc), ctx \(chosenCtx)) — Metal ready"
+                } catch {
+                    guard switchID == self.modelSwitchGeneration else { return }
+                    self.isLoadingModel = false
+                    self.modelStatus = "Failed to load model"
+                    self.messages.append(ChatMessageItem(role: .error, content: error.localizedDescription))
+                }
+            }
+        }
+    }
+
+    func unloadLocalModel() {
+        modelSwitchGeneration &+= 1
+        engine?.requestAbort()
+        let priorGenTask = activeTask
+        stopGenerating()
+        let priorSwitchTask = modelSwitchTask
+        priorSwitchTask?.cancel()
+        selectedModelURL = nil
+        if case .local = activeSelection {
+            activeSelection = nil
+        }
+        modelStatus = "Model unloaded"
+        modelSwitchTask = Task { [weak self] in
+            await priorGenTask?.value
+            await priorSwitchTask?.value
+            guard let self, let old = self.engine else { return }
+            self.engine = nil
+            await Task.detached(priority: .userInitiated) {
+                old.releaseResourcesSync()
+            }.value
         }
     }
 
@@ -485,6 +647,9 @@ final class ChatViewModel: ObservableObject {
 
     func shutdownForTermination() {
         voice.shutdown()
+        modelSwitchGeneration &+= 1
+        modelSwitchTask?.cancel()
+        engine?.requestAbort()
         stopGenerating()
         let old = engine
         engine = nil
@@ -493,38 +658,7 @@ final class ChatViewModel: ObservableObject {
     }
 
     func loadModel(url: URL) {
-        stopGenerating()
-        isLoadingModel = true
-        modelStatus = "Loading \(url.lastPathComponent) on Metal…"
-        // Explicitly release the previous Metal model before allocating the next one (vital on 8 GB RAM!)
-        let previousEngine = engine
-        engine = nil
-        previousEngine?.releaseResourcesSync()
-
-        let fileBytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        let physicalGB = Double(ProcessInfo.processInfo.physicalMemory) / pow(1024.0, 3.0)
-        // On 8 GB unified-memory Macs, use 2048 ctx for >3.6 GiB models (e.g. Gemma 3n E4B) to stay safely within Metal limits
-        let chosenCtx = (physicalGB <= 9.0 && Double(fileBytes) > 3.6 * pow(1024.0, 3.0)) ? 2048 : 4096
-
-        Task.detached(priority: .userInitiated) {
-            do {
-                let loaded = try NativeLlamaActor(modelPath: url, ctxSize: chosenCtx, gpuLayers: 99, verbose: false)
-                let desc = await loaded.modelDescription()
-                await MainActor.run {
-                    self.engine = loaded
-                    self.selectedModelURL = url
-                    self.activeSelection = .local(url)
-                    self.isLoadingModel = false
-                    self.modelStatus = "\(url.lastPathComponent) (\(desc), ctx \(chosenCtx)) — Metal ready"
-                }
-            } catch {
-                await MainActor.run {
-                    self.isLoadingModel = false
-                    self.modelStatus = "Failed to load model"
-                    self.messages.append(ChatMessageItem(role: .error, content: error.localizedDescription))
-                }
-            }
-        }
+        selectModel(.local(url))
     }
 
     func clearConversation(inFolder explicitFolderID: UUID? = nil) {
@@ -551,6 +685,7 @@ final class ChatViewModel: ObservableObject {
 
     func stopGenerating() {
         voice.stopSpeaking()
+        engine?.requestAbort()
         activeTask?.cancel()
         activeTask = nil
         isGenerating = false

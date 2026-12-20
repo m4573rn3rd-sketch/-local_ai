@@ -25,6 +25,8 @@ struct StreamCallbacks: Sendable {
 /// In-process Swift wrapper over `llama.cpp` (`llama.xcframework`) with Metal acceleration.
 actor NativeLlamaActor {
     private let resourceLock = NSLock()
+    private let abortLock = NSLock()
+    private nonisolated(unsafe) var abortRequested = false
     private nonisolated(unsafe) var model: OpaquePointer?
     private nonisolated(unsafe) var context: OpaquePointer?
     private nonisolated(unsafe) var vocab: OpaquePointer?
@@ -126,9 +128,31 @@ actor NativeLlamaActor {
         self.templateFamily = ChatTemplateFamily.detect(architecture: archStr, template: tmplStr)
     }
 
+    /// Immediately signals any running `generate()` loop to stop at the next batch/token boundary.
+    nonisolated func requestAbort() {
+        abortLock.lock()
+        abortRequested = true
+        abortLock.unlock()
+    }
+
+    private nonisolated func clearAbortFlag() {
+        abortLock.lock()
+        abortRequested = false
+        abortLock.unlock()
+    }
+
+    private nonisolated func shouldAbort() -> Bool {
+        if Task.isCancelled { return true }
+        abortLock.lock()
+        let flag = abortRequested
+        abortLock.unlock()
+        return flag
+    }
+
     /// Safely frees the llama batch, context, and model (and Metal residency sets) synchronously.
     /// Must be called before `exit()` / app termination to prevent `ggml_metal_rsets_free` abort.
     nonisolated func releaseResourcesSync() {
+        requestAbort()
         resourceLock.lock()
         defer { resourceLock.unlock() }
         guard !isClosed else { return }
@@ -184,6 +208,7 @@ actor NativeLlamaActor {
         guard !isClosed, let context, let vocab, let batch else {
             return ("", "", [], [:], true)
         }
+        clearAbortFlag()
         let prompt = QwenChatFormatter.formatPrompt(
             messages: messages,
             tools: tools,
@@ -229,7 +254,7 @@ actor NativeLlamaActor {
         let newPromptCount = promptTokens.count - commonPrefix
         var pos = commonPrefix
         while pos < promptTokens.count {
-            if Task.isCancelled {
+            if shouldAbort() {
                 cachedTokens = Array(promptTokens.prefix(pos))
                 return ("", "", [], [:], true)
             }
@@ -283,7 +308,7 @@ actor NativeLlamaActor {
         let tGenStart = DispatchTime.now().uptimeNanoseconds
 
         for _ in 0..<max(0, limit) {
-            if Task.isCancelled {
+            if shouldAbort() {
                 interrupted = true
                 break
             }

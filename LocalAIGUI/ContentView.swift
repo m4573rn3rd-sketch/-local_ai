@@ -56,7 +56,7 @@ struct ContentView: View {
                     }
                 }
                 .frame(maxWidth: 260)
-                .disabled(viewModel.isGenerating || viewModel.isLoadingModel)
+                .help("Switch between local Metal models and External APIs (safely stops and unloads the running model first)")
 
                 Button {
                     viewModel.pickModelFile()
@@ -85,6 +85,13 @@ struct ContentView: View {
                     Label("Memory", systemImage: "doc.text")
                 }
                 .help("View, create & edit Markdown (.md) memory files (⌘M)")
+
+                Button {
+                    viewModel.toggleLightDarkAppearance()
+                } label: {
+                    Label("Appearance", systemImage: viewModel.appearance.icon)
+                }
+                .help("Toggle Light / Dark Mode (⇧⌘D) • Current: \(viewModel.appearance.label)")
 
                 Button {
                     viewModel.refreshModels()
@@ -755,8 +762,21 @@ struct SettingsSheetView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     // 1. General Settings
-                    GroupBox("Chat & Memory Settings") {
+                    GroupBox("Appearance, Chat & Memory Settings") {
                         VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 10) {
+                                Text("Appearance")
+                                    .font(.subheadline)
+                                    .frame(width: 96, alignment: .leading)
+                                Picker("Appearance", selection: $viewModel.appearance) {
+                                    ForEach(AppAppearance.allCases) { mode in
+                                        Label(mode.label, systemImage: mode.icon).tag(mode)
+                                    }
+                                }
+                                .pickerStyle(.segmented)
+                                .labelsHidden()
+                            }
+
                             HStack(spacing: 10) {
                                 Text("Temperature")
                                     .font(.subheadline)
@@ -959,13 +979,13 @@ struct SettingsSheetView: View {
                                     onUse: {
                                         let url = viewModel.modelsDir.appendingPathComponent(item.filename)
                                         viewModel.refreshModels()
-                                        viewModel.loadModel(url: url)
-                                        statusMessage = "Loading \(item.name)…"
+                                        viewModel.selectModel(.local(url))
+                                        statusMessage = "Switching to \(item.name)…"
                                     },
                                     onDelete: {
                                         do {
                                             if viewModel.selectedModelURL?.lastPathComponent == item.filename {
-                                                viewModel.stopGenerating()
+                                                viewModel.unloadLocalModel()
                                             }
                                             try downloader.deleteModel(filename: item.filename)
                                             statusMessage = "Deleted \(item.filename)"
@@ -1492,6 +1512,7 @@ struct HelpSheetView: View {
                         Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 6) {
                             ShortcutRow(keys: "⌘ \\", desc: "Show / Hide Conversations & Folders Sidebar")
                             ShortcutRow(keys: "⇧ ⌘ N", desc: "Create New Conversation Folder")
+                            ShortcutRow(keys: "⇧ ⌘ D", desc: "Toggle Light / Dark Mode")
                             ShortcutRow(keys: "⌘ ,", desc: "Open Settings, Voice & Model Downloads")
                             ShortcutRow(keys: "⌘ L", desc: "Start / Stop Microphone Voice Input")
                             ShortcutRow(keys: "⌘ M", desc: "Open Markdown (.md) Memory Manager")

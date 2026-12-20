@@ -29,8 +29,10 @@ struct LocalAIGUIApp: App {
         WindowGroup("Local AI") {
             ContentView(viewModel: viewModel, voice: viewModel.voice, externalAPIs: viewModel.externalAPIs)
                 .frame(minWidth: 760, minHeight: 480)
+                .preferredColorScheme(viewModel.appearance.colorScheme)
                 .onAppear {
                     let vm = viewModel
+                    vm.applyAppearance()
                     appDelegate.onWillTerminate = {
                         MainActor.assumeIsolated {
                             vm.persistCurrentSession()
@@ -107,7 +109,7 @@ struct LocalAIGUIApp: App {
                 }
             }
 
-            // View Menu: Toggle Conversations Sidebar
+            // View Menu: Toggle Conversations Sidebar & Appearance (Light / Dark / System)
             CommandGroup(after: .sidebar) {
                 Button(viewModel.showSidebar ? "Hide Conversations Sidebar" : "Show Conversations Sidebar") {
                     withAnimation(.easeInOut(duration: 0.16)) {
@@ -115,6 +117,19 @@ struct LocalAIGUIApp: App {
                     }
                 }
                 .keyboardShortcut("\\", modifiers: .command)
+
+                Divider()
+
+                Picker("Appearance", selection: $viewModel.appearance) {
+                    ForEach(AppAppearance.allCases) { mode in
+                        Label(mode.label, systemImage: mode.icon).tag(mode)
+                    }
+                }
+
+                Button("Toggle Light / Dark Mode") {
+                    viewModel.toggleLightDarkAppearance()
+                }
+                .keyboardShortcut("d", modifiers: [.command, .shift])
             }
 
             // Tools Menu: History, Memory, Toggles, Approvals
