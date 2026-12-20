@@ -476,4 +476,48 @@ final class MemoryStoreTests: XCTestCase {
         let claudeParts = try XCTUnwrap(claudeMsgs.first?["content"] as? [[String: Any]])
         XCTAssertTrue(claudeParts.contains { ($0["type"] as? String) == "image" })
     }
+
+    func testTokenUsageLedgerPersistenceAndFormatting() throws {
+        let dir = tempDir.appendingPathComponent("token-usage")
+        let hStore = ChatHistoryStore(directory: dir)
+
+        _ = hStore.recordTokenUsage(isCloud: false, providerKey: nil, promptTokens: 400, completionTokens: 120)
+        _ = hStore.recordTokenUsage(isCloud: true, providerKey: "gemini", promptTokens: 850, completionTokens: 250)
+        _ = hStore.recordTokenUsage(isCloud: true, providerKey: "claude", promptTokens: 300, completionTokens: 100)
+
+        let reloaded = hStore.loadArchive().tokenUsage
+        XCTAssertEqual(reloaded.local.promptTokens, 400)
+        XCTAssertEqual(reloaded.local.completionTokens, 120)
+        XCTAssertEqual(reloaded.local.totalTokens, 520)
+        XCTAssertEqual(reloaded.local.requests, 1)
+
+        XCTAssertEqual(reloaded.cloudTotal.promptTokens, 1150)
+        XCTAssertEqual(reloaded.cloudTotal.completionTokens, 350)
+        XCTAssertEqual(reloaded.cloudTotal.totalTokens, 1500)
+        XCTAssertEqual(reloaded.cloudTotal.requests, 2)
+        XCTAssertEqual(reloaded.cloudByProvider["gemini"]?.totalTokens, 1100)
+        XCTAssertEqual(reloaded.cloudByProvider["claude"]?.totalTokens, 400)
+        XCTAssertEqual(reloaded.grandTotalTokens, 2020)
+
+        XCTAssertEqual(TokenUsageLedger.formatCount(520), "520")
+        XCTAssertEqual(TokenUsageLedger.formatCount(1500), "1.50K")
+        XCTAssertEqual(TokenUsageLedger.formatCount(12_400), "12.4K")
+        XCTAssertEqual(TokenUsageLedger.formatCount(1_500_000), "1.50M")
+
+        // Verify OpenAI payload requests streaming usage
+        let oai = ExternalAPIClient.buildOpenAIPayload(
+            model: "gpt-4o-mini",
+            messages: [["role": "user", "content": "hi"]],
+            tools: nil,
+            temperature: 0.7,
+            maxTokens: 256
+        )
+        let streamOpts = try XCTUnwrap(oai["stream_options"] as? [String: Any])
+        XCTAssertEqual(streamOpts["include_usage"] as? Bool, true)
+
+        // Reset clears counters cleanly
+        let afterReset = hStore.resetTokenUsage().tokenUsage
+        XCTAssertEqual(afterReset.grandTotalTokens, 0)
+        XCTAssertTrue(afterReset.cloudByProvider.isEmpty)
+    }
 }

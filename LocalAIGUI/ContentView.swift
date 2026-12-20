@@ -264,7 +264,7 @@ struct ContentView: View {
                 .controlSize(.mini)
                 .help("Stop spoken response")
             }
-            Text("\(viewModel.isUsingExternalAPI ? "Cloud API" : "In-process Metal") • Tools \(viewModel.enableTools ? "On" : "Off") • Memory \(viewModel.memoryFiles.count) .md\(voice.spokenResponsesEnabled ? " • Speech On" : "")\(voice.microphoneEnabled ? " • Mic On" : "")")
+            Text("\(viewModel.isUsingExternalAPI ? "Cloud API" : "In-process Metal") • Local \(TokenUsageLedger.formatCount(viewModel.tokenUsage.local.totalTokens)) tok • Cloud \(TokenUsageLedger.formatCount(viewModel.tokenUsage.cloudTotal.totalTokens)) tok • Memory \(viewModel.memoryFiles.count) .md\(voice.spokenResponsesEnabled ? " • Speech On" : "")\(voice.microphoneEnabled ? " • Mic On" : "")")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
         }
@@ -1411,7 +1411,7 @@ struct HistorySheetView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("History")
                         .font(.title3.weight(.semibold))
-                    Text("Resume past conversations, export transcripts, or review tool calls.")
+                    Text("Resume past conversations, export transcripts, or review tool calls. • Local \(TokenUsageLedger.formatCount(viewModel.tokenUsage.local.totalTokens)) tok • Cloud \(TokenUsageLedger.formatCount(viewModel.tokenUsage.cloudTotal.totalTokens)) tok")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -2311,6 +2311,7 @@ struct ModelInspectorView: View {
     @ObservedObject var externalAPIs: ExternalAPISettingsStore
 
     @State private var customCloudModelInput: String = ""
+    @State private var tokenUsageScope: Int = 0   // 0 = All-Time, 1 = Session
 
     var body: some View {
         VStack(spacing: 0) {
@@ -2345,7 +2346,10 @@ struct ModelInspectorView: View {
                     // 2. Supported Capabilities Badges
                     capabilitiesSection
 
-                    // 3. Generation & Sampling Parameters (Adapts per Model)
+                    // 3. Local vs Cloud Token Usage Tracker
+                    tokenUsageSection
+
+                    // 4. Generation & Sampling Parameters (Adapts per Model)
                     parametersSection
 
                     // 4. System Prompt Override
@@ -2521,6 +2525,75 @@ struct ModelInspectorView: View {
                 }
                 CapabilityBadge(label: "Local Tools", icon: "wrench.and.screwdriver", tint: .green)
             }
+        }
+    }
+
+    private var tokenUsageSection: some View {
+        let ledger = tokenUsageScope == 0 ? viewModel.tokenUsage : viewModel.sessionTokenUsage
+        return GroupBox {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Picker("Scope", selection: $tokenUsageScope) {
+                        Text("All-Time").tag(0)
+                        Text("Session").tag(1)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .controlSize(.small)
+
+                    Button {
+                        viewModel.resetTokenUsage()
+                    } label: {
+                        Image(systemName: "arrow.counterclockwise")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(viewModel.tokenUsage.grandTotalTokens == 0 && viewModel.sessionTokenUsage.grandTotalTokens == 0)
+                    .help("Reset Local & Cloud token usage counters")
+                }
+
+                // Local Metal AI row
+                TokenUsageRow(
+                    title: "Local AI (Metal)",
+                    icon: "cpu",
+                    tint: .green,
+                    counters: ledger.local
+                )
+
+                Divider()
+
+                // Cloud APIs total row
+                TokenUsageRow(
+                    title: "Cloud APIs",
+                    icon: "cloud",
+                    tint: .blue,
+                    counters: ledger.cloudTotal
+                )
+
+                // Per-provider Cloud breakdown
+                ForEach(ExternalAPIProvider.allCases) { provider in
+                    if let c = ledger.cloudByProvider[provider.rawValue], c.totalTokens > 0 {
+                        HStack(spacing: 6) {
+                            Text("↳ \(provider.shortName)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text("\(TokenUsageLedger.formatCount(c.totalTokens)) tok")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                            Text("(\(TokenUsageLedger.formatCount(c.promptTokens)) in / \(TokenUsageLedger.formatCount(c.completionTokens)) out)")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(.leading, 8)
+                    }
+                }
+            }
+            .padding(4)
+        } label: {
+            Text("Token Usage")
+                .font(.caption.weight(.semibold))
         }
     }
 
@@ -2713,6 +2786,35 @@ struct ModelInspectorView: View {
         } label: {
             Text("Tools, Voice & Files")
                 .font(.caption.weight(.semibold))
+        }
+    }
+}
+
+private struct TokenUsageRow: View {
+    let title: String
+    let icon: String
+    let tint: Color
+    let counters: TokenUsageCounters
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Label(title, systemImage: icon)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(tint)
+                Spacer()
+                Text("\(TokenUsageLedger.formatCount(counters.totalTokens)) tok")
+                    .font(.caption.monospacedDigit().weight(.semibold))
+            }
+            HStack {
+                Text("In \(TokenUsageLedger.formatCount(counters.promptTokens)) • Out \(TokenUsageLedger.formatCount(counters.completionTokens))")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("\(counters.requests) \(counters.requests == 1 ? "turn" : "turns")")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+            }
         }
     }
 }

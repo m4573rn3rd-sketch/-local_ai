@@ -101,6 +101,8 @@ final class ChatViewModel: ObservableObject {
     @Published var savedSessions: [SavedChatSession] = []
     @Published var folders: [ConversationFolder] = []
     @Published var toolHistory: [ToolExecutionRecord] = []
+    @Published var tokenUsage: TokenUsageLedger = TokenUsageLedger()
+    @Published var sessionTokenUsage: TokenUsageLedger = TokenUsageLedger()
     @Published var selectedFolderFilter: SidebarFolderFilter = .all
     @Published var conversationSortOrder: ConversationSortOrder = {
         if let raw = UserDefaults.standard.string(forKey: "local_ai_sort_order"),
@@ -404,6 +406,13 @@ final class ChatViewModel: ObservableObject {
         savedSessions = archive.sessions
         folders = archive.folders
         toolHistory = archive.toolRecords
+        tokenUsage = archive.tokenUsage
+    }
+
+    func resetTokenUsage() {
+        let archive = historyStore.resetTokenUsage()
+        tokenUsage = archive.tokenUsage
+        sessionTokenUsage.reset()
     }
 
     var filteredSessions: [SavedChatSession] {
@@ -912,6 +921,26 @@ final class ChatViewModel: ObservableObject {
                     )
                 } else {
                     throw NSError(domain: "ChatViewModel", code: 1, userInfo: [NSLocalizedDescriptionKey: "No model or external API selected."])
+                }
+
+                let promptToks = (res.timings["prompt_n"] as? Int) ?? 0
+                let outToks = (res.timings["predicted_n"] as? Int) ?? 0
+                if promptToks > 0 || outToks > 0 {
+                    let isCloudTurn = (externalProvider != nil)
+                    let providerKey = externalProvider?.rawValue
+                    sessionTokenUsage.record(
+                        isCloud: isCloudTurn,
+                        providerKey: providerKey,
+                        promptTokens: promptToks,
+                        completionTokens: outToks
+                    )
+                    let updatedArchive = historyStore.recordTokenUsage(
+                        isCloud: isCloudTurn,
+                        providerKey: providerKey,
+                        promptTokens: promptToks,
+                        completionTokens: outToks
+                    )
+                    tokenUsage = updatedArchive.tokenUsage
                 }
 
                 if let idx = messages.firstIndex(where: { $0.id == assistantID }) {

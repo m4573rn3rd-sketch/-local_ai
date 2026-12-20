@@ -295,7 +295,8 @@ enum ExternalAPIClient {
         var payload: [String: Any] = [
             "model": model,
             "messages": formattedMessages,
-            "stream": true
+            "stream": true,
+            "stream_options": ["include_usage": true]
         ]
         let lower = model.lowercased()
         let isReasoningModel = lower.hasPrefix("o1") || lower.hasPrefix("o3") || lower.hasPrefix("o4")
@@ -619,6 +620,8 @@ enum ExternalAPIClient {
         var content = ""
         var thinking = ""
         var toolCallsByIdx: [Int: ToolCallItem] = [:]
+        var promptTokens = 0
+        var completionTokens = 0
         var interrupted = false
 
         for try await line in bytes.lines {
@@ -630,8 +633,16 @@ enum ExternalAPIClient {
             let dataStr = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
             if dataStr == "[DONE]" { break }
             guard let data = dataStr.data(using: .utf8),
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let choices = json["choices"] as? [[String: Any]],
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                continue
+            }
+
+            if let usage = json["usage"] as? [String: Any] {
+                if let p = usage["prompt_tokens"] as? Int { promptTokens = p }
+                if let c = usage["completion_tokens"] as? Int { completionTokens = c }
+            }
+
+            guard let choices = json["choices"] as? [[String: Any]],
                   let delta = choices.first?["delta"] as? [String: Any] else {
                 continue
             }
@@ -664,7 +675,14 @@ enum ExternalAPIClient {
         }
 
         let sortedCalls = toolCallsByIdx.keys.sorted().compactMap { toolCallsByIdx[$0] }.filter { !$0.name.isEmpty }
-        return (content, thinking, sortedCalls, makeCloudTimings(t0: t0, chars: content.count), interrupted)
+        let timings = makeCloudTimings(
+            t0: t0,
+            promptTokens: promptTokens,
+            completionTokens: completionTokens,
+            messages: messages,
+            outputChars: content.count + thinking.count
+        )
+        return (content, thinking, sortedCalls, timings, interrupted)
     }
 
     // MARK: - Google Gemini Streaming
@@ -704,6 +722,8 @@ enum ExternalAPIClient {
         var content = ""
         var thinking = ""
         var toolCalls: [ToolCallItem] = []
+        var promptTokens = 0
+        var completionTokens = 0
         var interrupted = false
 
         for try await line in bytes.lines {
@@ -714,8 +734,22 @@ enum ExternalAPIClient {
             guard line.hasPrefix("data:") else { continue }
             let dataStr = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
             guard let data = dataStr.data(using: .utf8),
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let candidates = json["candidates"] as? [[String: Any]],
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                continue
+            }
+
+            if let usage = json["usageMetadata"] as? [String: Any] {
+                if let p = usage["promptTokenCount"] as? Int { promptTokens = p }
+                let cand = (usage["candidatesTokenCount"] as? Int) ?? 0
+                let thoughts = (usage["thoughtsTokenCount"] as? Int) ?? 0
+                if cand + thoughts > 0 {
+                    completionTokens = cand + thoughts
+                } else if let total = usage["totalTokenCount"] as? Int, total > promptTokens {
+                    completionTokens = total - promptTokens
+                }
+            }
+
+            guard let candidates = json["candidates"] as? [[String: Any]],
                   let contentObj = candidates.first?["content"] as? [String: Any],
                   let parts = contentObj["parts"] as? [[String: Any]] else {
                 continue
@@ -754,7 +788,14 @@ enum ExternalAPIClient {
             }
         }
 
-        return (content, thinking, toolCalls, makeCloudTimings(t0: t0, chars: content.count), interrupted)
+        let timings = makeCloudTimings(
+            t0: t0,
+            promptTokens: promptTokens,
+            completionTokens: completionTokens,
+            messages: messages,
+            outputChars: content.count + thinking.count
+        )
+        return (content, thinking, toolCalls, timings, interrupted)
     }
 
     // MARK: - Anthropic Claude Streaming
@@ -793,6 +834,8 @@ enum ExternalAPIClient {
         var thinking = ""
         var toolCalls: [ToolCallItem] = []
         var activeTool: ToolCallItem?
+        var promptTokens = 0
+        var completionTokens = 0
         var interrupted = false
 
         for try await line in bytes.lines {
@@ -809,6 +852,17 @@ enum ExternalAPIClient {
             }
 
             switch eventType {
+            case "message_start":
+                if let msgObj = json["message"] as? [String: Any],
+                   let usage = msgObj["usage"] as? [String: Any],
+                   let inp = usage["input_tokens"] as? Int {
+                    promptTokens = inp
+                }
+            case "message_delta":
+                if let usage = json["usage"] as? [String: Any],
+                   let out = usage["output_tokens"] as? Int {
+                    completionTokens = out
+                }
             case "content_block_start":
                 if let block = json["content_block"] as? [String: Any],
                    (block["type"] as? String) == "tool_use" {
@@ -846,7 +900,14 @@ enum ExternalAPIClient {
             }
         }
 
-        return (content, thinking, toolCalls, makeCloudTimings(t0: t0, chars: content.count), interrupted)
+        let timings = makeCloudTimings(
+            t0: t0,
+            promptTokens: promptTokens,
+            completionTokens: completionTokens,
+            messages: messages,
+            outputChars: content.count + thinking.count
+        )
+        return (content, thinking, toolCalls, timings, interrupted)
     }
 
     // MARK: - Helpers
@@ -880,13 +941,31 @@ enum ExternalAPIClient {
         return nil
     }
 
-    private static func makeCloudTimings(t0: UInt64, chars: Int) -> [String: Any] {
+    private static func estimatePromptTokens(for messages: [[String: Any]]) -> Int {
+        var chars = 0
+        for m in messages {
+            if let s = m["content"] as? String {
+                chars += s.count
+            }
+        }
+        return max(1, chars / 4)
+    }
+
+    private static func makeCloudTimings(
+        t0: UInt64,
+        promptTokens: Int,
+        completionTokens: Int,
+        messages: [[String: Any]],
+        outputChars: Int
+    ) -> [String: Any] {
         let elapsedSec = max(0.001, Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000_000.0)
-        let estTokens = max(1, chars / 4)
+        let finalPrompt = promptTokens > 0 ? promptTokens : estimatePromptTokens(for: messages)
+        let finalOut = completionTokens > 0 ? completionTokens : max(1, outputChars / 4)
         return [
-            "predicted_n": estTokens,
+            "prompt_n": finalPrompt,
+            "predicted_n": finalOut,
             "predicted_ms": elapsedSec * 1000.0,
-            "predicted_per_second": Double(estTokens) / elapsedSec
+            "predicted_per_second": Double(finalOut) / elapsedSec
         ]
     }
 }

@@ -152,23 +152,90 @@ struct ToolExecutionRecord: Codable, Identifiable, Equatable {
     var summary: String
 }
 
+struct TokenUsageCounters: Codable, Equatable {
+    var promptTokens: Int = 0
+    var completionTokens: Int = 0
+    var requests: Int = 0
+
+    var totalTokens: Int {
+        promptTokens + completionTokens
+    }
+
+    mutating func add(prompt: Int, completion: Int) {
+        promptTokens += max(0, prompt)
+        completionTokens += max(0, completion)
+        requests += 1
+    }
+}
+
+struct TokenUsageLedger: Codable, Equatable {
+    var local = TokenUsageCounters()
+    var cloudTotal = TokenUsageCounters()
+    var cloudByProvider: [String: TokenUsageCounters] = [:]
+    var updatedAt: Date = Date()
+
+    var grandTotalTokens: Int {
+        local.totalTokens + cloudTotal.totalTokens
+    }
+
+    mutating func record(isCloud: Bool, providerKey: String?, promptTokens: Int, completionTokens: Int) {
+        let p = max(0, promptTokens)
+        let c = max(0, completionTokens)
+        guard p > 0 || c > 0 else { return }
+        if isCloud {
+            cloudTotal.add(prompt: p, completion: c)
+            if let key = providerKey, !key.isEmpty {
+                var entry = cloudByProvider[key] ?? TokenUsageCounters()
+                entry.add(prompt: p, completion: c)
+                cloudByProvider[key] = entry
+            }
+        } else {
+            local.add(prompt: p, completion: c)
+        }
+        updatedAt = Date()
+    }
+
+    mutating func reset() {
+        local = TokenUsageCounters()
+        cloudTotal = TokenUsageCounters()
+        cloudByProvider = [:]
+        updatedAt = Date()
+    }
+
+    static func formatCount(_ count: Int) -> String {
+        if count >= 1_000_000 {
+            return String(format: "%.2fM", Double(count) / 1_000_000.0)
+        }
+        if count >= 10_000 {
+            return String(format: "%.1fK", Double(count) / 1_000.0)
+        }
+        if count >= 1_000 {
+            return String(format: "%.2fK", Double(count) / 1_000.0)
+        }
+        return "\(count)"
+    }
+}
+
 struct PersistedHistoryArchive: Codable {
     var sessions: [SavedChatSession] = []
     var toolRecords: [ToolExecutionRecord] = []
     var folders: [ConversationFolder] = []
+    var tokenUsage: TokenUsageLedger = TokenUsageLedger()
 
     enum CodingKeys: String, CodingKey {
-        case sessions, toolRecords, folders
+        case sessions, toolRecords, folders, tokenUsage
     }
 
     init(
         sessions: [SavedChatSession] = [],
         toolRecords: [ToolExecutionRecord] = [],
-        folders: [ConversationFolder] = []
+        folders: [ConversationFolder] = [],
+        tokenUsage: TokenUsageLedger = TokenUsageLedger()
     ) {
         self.sessions = sessions
         self.toolRecords = toolRecords
         self.folders = folders
+        self.tokenUsage = tokenUsage
     }
 
     init(from decoder: Decoder) throws {
@@ -176,6 +243,7 @@ struct PersistedHistoryArchive: Codable {
         sessions = try c.decodeIfPresent([SavedChatSession].self, forKey: .sessions) ?? []
         toolRecords = try c.decodeIfPresent([ToolExecutionRecord].self, forKey: .toolRecords) ?? []
         folders = try c.decodeIfPresent([ConversationFolder].self, forKey: .folders) ?? []
+        tokenUsage = try c.decodeIfPresent(TokenUsageLedger.self, forKey: .tokenUsage) ?? TokenUsageLedger()
     }
 }
 
@@ -369,6 +437,32 @@ final class ChatHistoryStore {
                 return lhs.updatedAt > rhs.updatedAt
             }
         }
+    }
+
+    // MARK: - Token Usage Ledger
+
+    func recordTokenUsage(
+        isCloud: Bool,
+        providerKey: String?,
+        promptTokens: Int,
+        completionTokens: Int
+    ) -> PersistedHistoryArchive {
+        var archive = loadArchive()
+        archive.tokenUsage.record(
+            isCloud: isCloud,
+            providerKey: providerKey,
+            promptTokens: promptTokens,
+            completionTokens: completionTokens
+        )
+        saveArchive(archive)
+        return archive
+    }
+
+    func resetTokenUsage() -> PersistedHistoryArchive {
+        var archive = loadArchive()
+        archive.tokenUsage.reset()
+        saveArchive(archive)
+        return archive
     }
 
     // MARK: - Tool Records
