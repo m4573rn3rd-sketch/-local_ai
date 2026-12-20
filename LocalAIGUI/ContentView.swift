@@ -707,19 +707,59 @@ private struct MessageBubble: View {
                     )
 
                 case .tool:
-                    HStack(spacing: 6) {
-                        Image(systemName: "terminal")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text("\(item.toolName ?? "tool"): \(item.content)")
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            Image(systemName: item.toolName == "generate_image" ? "wand.and.stars" : "terminal")
+                                .font(.caption)
+                                .foregroundStyle(item.toolName == "generate_image" ? Color.accentColor : .secondary)
+                            Text("\(item.toolName ?? "tool"): \(item.content)")
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+                        if !item.generatedImagePaths.isEmpty {
+                            ForEach(item.generatedImagePaths, id: \.self) { path in
+                                let imgURL = URL(fileURLWithPath: path)
+                                if let nsImg = NSImage(contentsOf: imgURL) {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        Image(nsImage: nsImg)
+                                            .resizable()
+                                            .aspectRatio(contentMode: .fit)
+                                            .frame(maxWidth: 360, maxHeight: 360)
+                                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 10)
+                                                    .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+                                            )
+                                        HStack(spacing: 8) {
+                                            Button {
+                                                NSPasteboard.general.clearContents()
+                                                NSPasteboard.general.writeObjects([nsImg])
+                                            } label: {
+                                                Label("Copy Image", systemImage: "doc.on.doc")
+                                                    .font(.caption2)
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.mini)
+
+                                            Button {
+                                                NSWorkspace.shared.activateFileViewerSelecting([imgURL])
+                                            } label: {
+                                                Label("Show in Finder", systemImage: "folder")
+                                                    .font(.caption2)
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.mini)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
+                    .padding(.vertical, 8)
                     .background(Color.secondary.opacity(0.1))
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
 
                 case .error:
                     Label(item.content, systemImage: "exclamationmark.triangle.fill")
@@ -3550,6 +3590,16 @@ private struct SubConversationSheet: View {
                         proxy.scrollTo(last.id, anchor: .bottom)
                     }
                 }
+            }
+
+            if let approval = viewModel.pendingApproval {
+                Divider()
+                ToolApprovalBanner(
+                    approval: approval,
+                    onAllow: { viewModel.resolveApproval(.allow) },
+                    onAlwaysAllow: { viewModel.approveAlways() },
+                    onDeny: { viewModel.resolveApproval(.deny) }
+                )
             }
 
             Divider()

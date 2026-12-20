@@ -39,6 +39,7 @@
 		B10000200000000000000001 /* FileAttachment.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000110000000000000001 /* FileAttachment.swift */; };
 		B10000210000000000000001 /* MCPClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000120000000000000001 /* MCPClient.swift */; };
 		B10000220000000000000001 /* GGUFTrainer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000130000000000000001 /* GGUFTrainer.swift */; };
+		B10000230000000000000001 /* MediaManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000160000000000000001 /* MediaManager.swift */; };
 		B10000990000000000000001 /* llama.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* llama.xcframework */; };
 		C10000010000000000000001 /* LocalAIGUIApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000010000000000000001 /* LocalAIGUIApp.swift */; };
 		C10000020000000000000001 /* ChatViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000020000000000000001 /* ChatViewModel.swift */; };
@@ -51,6 +52,8 @@
 		C10000100000000000000001 /* MCPClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000120000000000000001 /* MCPClient.swift */; };
 		C10000110000000000000001 /* GGUFTrainer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000130000000000000001 /* GGUFTrainer.swift */; };
 		C10000200000000000000001 /* LLMTrainerWindowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000140000000000000001 /* LLMTrainerWindowView.swift */; };
+		C10000220000000000000001 /* MediaManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000160000000000000001 /* MediaManager.swift */; };
+		C10000230000000000000001 /* MediaManagerWindowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000170000000000000001 /* MediaManagerWindowView.swift */; };
 		C10000040000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = C20000050000000000000001 /* Assets.xcassets */; };
 		C10000120000000000000001 /* TerminalUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000020000000000000001 /* TerminalUI.swift */; };
 		C10000130000000000000001 /* Tools.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000030000000000000001 /* Tools.swift */; };
@@ -120,6 +123,8 @@
 		C20000120000000000000001 /* MCPClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MCPClient.swift; sourceTree = "<group>"; };
 		C20000130000000000000001 /* GGUFTrainer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GGUFTrainer.swift; sourceTree = "<group>"; };
 		C20000140000000000000001 /* LLMTrainerWindowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LLMTrainerWindowView.swift; sourceTree = "<group>"; };
+		C20000160000000000000001 /* MediaManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaManager.swift; sourceTree = "<group>"; };
+		C20000170000000000000001 /* MediaManagerWindowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaManagerWindowView.swift; sourceTree = "<group>"; };
 		C20000040000000000000001 /* LocalAIGUI.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = LocalAIGUI.entitlements; sourceTree = "<group>"; };
 		C20000150000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		C20000050000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -221,6 +226,8 @@
 				C20000120000000000000001 /* MCPClient.swift */,
 				C20000130000000000000001 /* GGUFTrainer.swift */,
 				C20000140000000000000001 /* LLMTrainerWindowView.swift */,
+				C20000160000000000000001 /* MediaManager.swift */,
+				C20000170000000000000001 /* MediaManagerWindowView.swift */,
 				C20000050000000000000001 /* Assets.xcassets */,
 				C20000060000000000000001 /* AppIcon.xcf */,
 				C20000040000000000000001 /* LocalAIGUI.entitlements */,
@@ -385,6 +392,7 @@
 				B10000200000000000000001 /* FileAttachment.swift in Sources */,
 				B10000210000000000000001 /* MCPClient.swift in Sources */,
 				B10000220000000000000001 /* GGUFTrainer.swift in Sources */,
+				B10000230000000000000001 /* MediaManager.swift in Sources */,
 				B10000140000000000000001 /* AgentAndServerTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -404,6 +412,8 @@
 				C10000100000000000000001 /* MCPClient.swift in Sources */,
 				C10000110000000000000001 /* GGUFTrainer.swift in Sources */,
 				C10000200000000000000001 /* LLMTrainerWindowView.swift in Sources */,
+				C10000220000000000000001 /* MediaManager.swift in Sources */,
+				C10000230000000000000001 /* MediaManagerWindowView.swift in Sources */,
 				C10000180000000000000001 /* NativeLlamaEngine.swift in Sources */,
 				C10000170000000000000001 /* QwenChatFormatter.swift in Sources */,
 				C10000160000000000000001 /* CLIOptions.swift in Sources */,

@@ -60,6 +60,7 @@ struct ChatMessageItem: Identifiable {
     var modelLabel: String? = nil
     var contextContent: String? = nil
     var attachmentLabels: [String] = []
+    var generatedImagePaths: [String] = []
     var subMessages: [ChatMessageItem] = []
 }
 
@@ -183,6 +184,13 @@ final class ChatViewModel: ObservableObject {
         let mgr = ModelDownloadManager(modelsDir: modelsDir)
         mgr.onModelsChanged = { [weak self] in
             self?.refreshModels()
+        }
+        return mgr
+    }()
+    lazy var mediaManager: MediaManagerViewModel = {
+        let mgr = MediaManagerViewModel(externalAPIs: externalAPIs)
+        mgr.onAttachImageToChat = { [weak self] url in
+            self?.addAttachments(urls: [url])
         }
         return mgr
     }()
@@ -785,6 +793,7 @@ final class ChatViewModel: ObservableObject {
                 toolName: m.toolName,
                 modelLabel: m.modelLabel,
                 contextContent: m.contextContent,
+                generatedImagePaths: m.generatedImagePaths,
                 subMessages: toPersisted(m.subMessages)
             )
         }
@@ -808,6 +817,7 @@ final class ChatViewModel: ObservableObject {
                 toolName: pm.toolName,
                 modelLabel: pm.modelLabel,
                 contextContent: pm.contextContent,
+                generatedImagePaths: pm.generatedImagePaths,
                 subMessages: fromPersisted(pm.subMessages)
             )
         }
@@ -1443,34 +1453,23 @@ final class ChatViewModel: ObservableObject {
                             ])
                         ])
                     case .allow:
-                        let toolName = tc.name
-                        let store = memoryStore
-                        var execArgs = parsedArgs
-                        if (toolName == "run_command" || toolName == "list_dir") {
-                            let key = (toolName == "run_command") ? "cwd" : "path"
-                            let existing = (execArgs[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                            if existing.isEmpty {
-                                execArgs[key] = workingDirectory.path
-                            }
-                        }
-                        let finalArgs = execArgs
-                        let (resultStr, summary) = await Task.detached(priority: .userInitiated) {
-                            LocalTools.execute(name: toolName, args: finalArgs, memoryStore: store)
-                        }.value
+                        let (resultStr, summary, genImagePath) = await executeApprovedTool(name: tc.name, parsedArgs: parsedArgs)
                         toolHistory = historyStore.appendToolRecord(
                             ToolExecutionRecord(
-                                toolName: toolName,
+                                toolName: tc.name,
                                 preview: tc.arguments,
                                 status: wasAutoApproved ? "Auto-approved" : "Allowed",
                                 summary: summary
                             )
                         ).toolRecords
-                        if LocalTools.memoryToolNames.contains(toolName) {
-                            refreshMemoryFiles()
-                            refreshSystemMessage()
-                        }
                         let toolContext = "\(summary) | output: \(String(resultStr.prefix(800)))"
-                        messages.append(ChatMessageItem(role: .tool, content: summary, toolName: tc.name, contextContent: toolContext))
+                        messages.append(ChatMessageItem(
+                            role: .tool,
+                            content: summary,
+                            toolName: tc.name,
+                            contextContent: toolContext,
+                            generatedImagePaths: genImagePath.map { [$0] } ?? []
+                        ))
                         apiMessages.append([
                             "role": "tool",
                             "tool_call_id": tc.id,
@@ -1615,37 +1614,132 @@ final class ChatViewModel: ObservableObject {
 
         let sysMsg = ConversationStore.buildSystemMessage(
             base: baseSystemPrompt,
-            toolsEnabled: false,
+            toolsEnabled: enableTools,
             memoryStore: memoryStore
         )
         let persistedMain = Self.toPersisted(messages)
         let persistedSub = Self.toPersisted(messages[parentIdx].subMessages)
         let parentText = messages[parentIdx].content
-        let payloadMessages = CrossModelContextBuilder.buildSubConversationAPIMessages(
+        let initialPayload = CrossModelContextBuilder.buildSubConversationAPIMessages(
             systemMessage: sysMsg,
             mainMessages: persistedMain,
             parentResponseText: parentText,
             subMessages: persistedSub
         )
 
-        let assistantItem = ChatMessageItem(
-            role: .assistant,
-            content: "",
-            modelLabel: activeModelDisplayName
-        )
-        let assistantID = assistantItem.id
-        messages[parentIdx].subMessages.append(assistantItem)
         isSubchatGenerating = true
-
         let localEngine = engine
-        let temp = temperature
-        let curTopP = topP
-        let curTopK = topK
-        let curMaxTokens = maxOutputTokens
-        let thinking = enableThinking
-
         subchatTask = Task { [weak self] in
             guard let self else { return }
+            await self.runSubchatAgentTurn(
+                parentID: parentID,
+                initialMessages: initialPayload,
+                localEngine: localEngine,
+                externalProvider: chosenProvider,
+                mcpServer: chosenMCP
+            )
+            await MainActor.run {
+                self.isSubchatGenerating = false
+                self.subchatTask = nil
+                self.persistCurrentSession()
+            }
+        }
+    }
+
+    private func executeApprovedTool(
+        name toolName: String,
+        parsedArgs: [String: Any]
+    ) async -> (resultStr: String, summary: String, generatedImagePath: String?) {
+        if toolName == "generate_image" {
+            let prompt = ((parsedArgs["prompt"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !prompt.isEmpty else {
+                return (LocalTools.jsonString(["error": "Image prompt cannot be empty."]), "error: empty prompt", nil)
+            }
+            let ratio = parsedArgs["aspect_ratio"] as? String
+            let backend = parsedArgs["backend"] as? String
+            do {
+                let (item, note) = try await mediaManager.generateForAgent(
+                    prompt: prompt,
+                    aspectRatioRaw: ratio,
+                    backendHint: backend,
+                    sourceSessionID: currentSessionID
+                )
+                let url = mediaManager.fileURL(for: item)
+                let payload: [String: Any] = [
+                    "ok": true,
+                    "path": url.path,
+                    "filename": item.filename,
+                    "backend": item.backend,
+                    "model": item.modelName,
+                    "width": item.width,
+                    "height": item.height,
+                    "note": note
+                ]
+                return (
+                    LocalTools.jsonString(payload),
+                    "Generated \(item.width)×\(item.height) image via \(item.backend) (\(item.filename))",
+                    url.path
+                )
+            } catch {
+                return (
+                    LocalTools.jsonString(["error": error.localizedDescription]),
+                    "Image generation failed: \(error.localizedDescription)",
+                    nil
+                )
+            }
+        }
+
+        let store = memoryStore
+        var execArgs = parsedArgs
+        if toolName == "run_command" || toolName == "list_dir" {
+            let key = (toolName == "run_command") ? "cwd" : "path"
+            let existing = (execArgs[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if existing.isEmpty {
+                execArgs[key] = workingDirectory.path
+            }
+        }
+        let finalArgs = execArgs
+        let (resultStr, summary) = await Task.detached(priority: .userInitiated) {
+            LocalTools.execute(name: toolName, args: finalArgs, memoryStore: store)
+        }.value
+        if LocalTools.memoryToolNames.contains(toolName) {
+            refreshMemoryFiles()
+            refreshSystemMessage()
+        }
+        return (resultStr, summary, nil)
+    }
+
+    private func runSubchatAgentTurn(
+        parentID: UUID,
+        initialMessages: [[String: Any]],
+        localEngine: NativeLlamaActor?,
+        externalProvider: ExternalAPIProvider?,
+        mcpServer: MCPServerConfig?
+    ) async {
+        var subAPI = initialMessages
+        var executedSignatures: Set<String> = []
+        var autoMemoryRounds = 0
+
+        for _ in 0..<LocalTools.maxToolRounds {
+            if Task.isCancelled { return }
+            guard let pIdx = messages.firstIndex(where: { $0.id == parentID }) else { return }
+
+            let assistantItem = ChatMessageItem(
+                role: .assistant,
+                content: "",
+                modelLabel: activeModelDisplayName
+            )
+            let assistantID = assistantItem.id
+            messages[pIdx].subMessages.append(assistantItem)
+
+            let snapshot = subAPI
+            let temp = temperature
+            let curTopP = topP
+            let curTopK = topK
+            let curMaxTokens = maxOutputTokens
+            let thinking = enableThinking
+            let tools = enableTools ? LocalTools.schema : nil
+
             let callbacks = StreamCallbacks(
                 onThinking: { [weak self] chunk in
                     Task { @MainActor in
@@ -1667,27 +1761,27 @@ final class ChatViewModel: ObservableObject {
 
             do {
                 let res: (content: String, thinking: String, toolCalls: [ToolCallItem], timings: [String: Any], interrupted: Bool)
-                if let provider = chosenProvider {
-                    let key = self.externalAPIs.apiKey(for: provider)
-                    let modelName = self.externalAPIs.modelName(for: provider)
+                if let provider = externalProvider {
+                    let key = externalAPIs.apiKey(for: provider)
+                    let modelName = externalAPIs.modelName(for: provider)
                     res = try await ExternalAPIClient.generate(
                         provider: provider,
                         apiKey: key,
                         model: modelName,
-                        messages: payloadMessages,
-                        tools: nil,
+                        messages: snapshot,
+                        tools: tools,
                         temperature: temp,
                         maxTokens: curMaxTokens,
                         topP: curTopP,
                         enableThinking: thinking,
                         callbacks: callbacks
                     )
-                } else if let mcp = chosenMCP {
+                } else if let mcp = mcpServer {
                     res = try await MCPClient.generate(
                         server: mcp,
                         modelOverride: mcp.modelName,
-                        messages: payloadMessages,
-                        tools: nil,
+                        messages: snapshot,
+                        tools: tools,
                         temperature: temp,
                         maxTokens: curMaxTokens,
                         topP: curTopP,
@@ -1695,8 +1789,8 @@ final class ChatViewModel: ObservableObject {
                     )
                 } else if let engine = localEngine {
                     res = try await engine.generate(
-                        messages: payloadMessages,
-                        tools: nil,
+                        messages: snapshot,
+                        tools: tools,
                         temperature: temp,
                         maxTokens: curMaxTokens,
                         enableThinking: thinking,
@@ -1708,43 +1802,119 @@ final class ChatViewModel: ObservableObject {
                     throw NSError(domain: "ChatViewModel", code: 1, userInfo: [NSLocalizedDescriptionKey: "No model selected."])
                 }
 
-                await MainActor.run {
-                    let promptToks = (res.timings["prompt_n"] as? Int) ?? 0
-                    let outToks = (res.timings["predicted_n"] as? Int) ?? 0
-                    if promptToks > 0 || outToks > 0 {
-                        let isRemote = (chosenProvider != nil || chosenMCP != nil)
-                        let pKey: String? = chosenProvider?.rawValue ?? (chosenMCP != nil ? "mcp" : nil)
-                        self.sessionTokenUsage.record(isCloud: isRemote, providerKey: pKey, promptTokens: promptToks, completionTokens: outToks)
-                        self.tokenUsage = self.historyStore.recordTokenUsage(isCloud: isRemote, providerKey: pKey, promptTokens: promptToks, completionTokens: outToks).tokenUsage
+                let promptToks = (res.timings["prompt_n"] as? Int) ?? 0
+                let outToks = (res.timings["predicted_n"] as? Int) ?? 0
+                if promptToks > 0 || outToks > 0 {
+                    let isRemote = (externalProvider != nil || mcpServer != nil)
+                    let pKey: String? = externalProvider?.rawValue ?? (mcpServer != nil ? "mcp" : nil)
+                    sessionTokenUsage.record(isCloud: isRemote, providerKey: pKey, promptTokens: promptToks, completionTokens: outToks)
+                    tokenUsage = historyStore.recordTokenUsage(isCloud: isRemote, providerKey: pKey, promptTokens: promptToks, completionTokens: outToks).tokenUsage
+                }
+
+                if let pIdx = messages.firstIndex(where: { $0.id == parentID }),
+                   let sIdx = messages[pIdx].subMessages.firstIndex(where: { $0.id == assistantID }) {
+                    messages[pIdx].subMessages[sIdx].content = res.content
+                    messages[pIdx].subMessages[sIdx].thinking = res.thinking
+                    messages[pIdx].subMessages[sIdx].stats = Self.stripANSI(formatStats(timings: res.timings))
+                    if res.content.isEmpty && res.thinking.isEmpty && (!res.toolCalls.isEmpty || res.interrupted) {
+                        messages[pIdx].subMessages.remove(at: sIdx)
+                    }
+                }
+
+                if res.interrupted || res.toolCalls.isEmpty {
+                    return
+                }
+
+                let allDuplicate = res.toolCalls.allSatisfy { executedSignatures.contains("\($0.name)|\($0.arguments)") }
+                let allMemory = res.toolCalls.allSatisfy { LocalTools.memoryToolNames.contains($0.name) }
+                if allDuplicate || (allMemory && autoMemoryRounds >= 2) {
+                    return
+                }
+                if allMemory { autoMemoryRounds += 1 }
+                for tc in res.toolCalls { executedSignatures.insert("\(tc.name)|\(tc.arguments)") }
+
+                var assistantAPI: [String: Any] = [
+                    "role": "assistant",
+                    "tool_calls": res.toolCalls.map { $0.toJSON() }
+                ]
+                assistantAPI["content"] = res.content.isEmpty ? NSNull() : res.content
+                subAPI.append(assistantAPI)
+
+                for tc in res.toolCalls {
+                    let parsedArgs: [String: Any]
+                    if let data = tc.arguments.data(using: .utf8),
+                       let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                        parsedArgs = dict
+                    } else {
+                        parsedArgs = [:]
                     }
 
-                    if let pIdx = self.messages.firstIndex(where: { $0.id == parentID }),
-                       let sIdx = self.messages[pIdx].subMessages.firstIndex(where: { $0.id == assistantID }) {
-                        if res.interrupted && res.content.isEmpty && res.thinking.isEmpty {
-                            self.messages[pIdx].subMessages.remove(at: sIdx)
-                        } else {
-                            self.messages[pIdx].subMessages[sIdx].content = res.content
-                            self.messages[pIdx].subMessages[sIdx].thinking = res.thinking
-                            self.messages[pIdx].subMessages[sIdx].stats = Self.stripANSI(formatStats(timings: res.timings))
+                    let preview = Self.stripANSI(LocalTools.formatPreview(name: tc.name, args: parsedArgs))
+                    let wasAutoApproved = approvedTools.contains(tc.name)
+                        || (autoApproveMemory && LocalTools.memoryToolNames.contains(tc.name))
+                    let decision: LocalTools.ConfirmationDecision
+                    if wasAutoApproved {
+                        decision = .allow
+                    } else {
+                        decision = await withCheckedContinuation { cont in
+                            self.pendingApproval = PendingToolApproval(name: tc.name, preview: preview, continuation: cont)
                         }
                     }
-                    self.isSubchatGenerating = false
-                    self.subchatTask = nil
-                    self.persistCurrentSession()
+
+                    switch decision {
+                    case .quit:
+                        toolHistory = historyStore.appendToolRecord(
+                            ToolExecutionRecord(toolName: tc.name, preview: tc.arguments, status: "Cancelled", summary: "Cancelled in sub-chat")
+                        ).toolRecords
+                        return
+                    case .deny:
+                        toolHistory = historyStore.appendToolRecord(
+                            ToolExecutionRecord(toolName: tc.name, preview: tc.arguments, status: "Denied", summary: "Denied in sub-chat")
+                        ).toolRecords
+                        if let pIdx = messages.firstIndex(where: { $0.id == parentID }) {
+                            messages[pIdx].subMessages.append(ChatMessageItem(role: .tool, content: "Denied by user", toolName: tc.name))
+                        }
+                        subAPI.append([
+                            "role": "tool",
+                            "tool_call_id": tc.id,
+                            "content": LocalTools.jsonString(["error": "User denied execution of this tool."])
+                        ])
+                    case .allow:
+                        let (resultStr, summary, genImagePath) = await executeApprovedTool(name: tc.name, parsedArgs: parsedArgs)
+                        toolHistory = historyStore.appendToolRecord(
+                            ToolExecutionRecord(
+                                toolName: tc.name,
+                                preview: tc.arguments,
+                                status: wasAutoApproved ? "Auto-approved" : "Allowed",
+                                summary: summary
+                            )
+                        ).toolRecords
+                        if let pIdx = messages.firstIndex(where: { $0.id == parentID }) {
+                            let toolCtx = "\(summary) | output: \(String(resultStr.prefix(800)))"
+                            messages[pIdx].subMessages.append(ChatMessageItem(
+                                role: .tool,
+                                content: summary,
+                                toolName: tc.name,
+                                contextContent: toolCtx,
+                                generatedImagePaths: genImagePath.map { [$0] } ?? []
+                            ))
+                        }
+                        subAPI.append([
+                            "role": "tool",
+                            "tool_call_id": tc.id,
+                            "content": resultStr
+                        ])
+                    }
                 }
             } catch {
-                await MainActor.run {
-                    if let pIdx = self.messages.firstIndex(where: { $0.id == parentID }) {
-                        if let sIdx = self.messages[pIdx].subMessages.firstIndex(where: { $0.id == assistantID }),
-                           self.messages[pIdx].subMessages[sIdx].content.isEmpty && self.messages[pIdx].subMessages[sIdx].thinking.isEmpty {
-                            self.messages[pIdx].subMessages.remove(at: sIdx)
-                        }
-                        self.messages[pIdx].subMessages.append(ChatMessageItem(role: .error, content: error.localizedDescription))
+                if let pIdx = messages.firstIndex(where: { $0.id == parentID }) {
+                    if let sIdx = messages[pIdx].subMessages.firstIndex(where: { $0.id == assistantID }),
+                       messages[pIdx].subMessages[sIdx].content.isEmpty && messages[pIdx].subMessages[sIdx].thinking.isEmpty {
+                        messages[pIdx].subMessages.remove(at: sIdx)
                     }
-                    self.isSubchatGenerating = false
-                    self.subchatTask = nil
-                    self.persistCurrentSession()
+                    messages[pIdx].subMessages.append(ChatMessageItem(role: .error, content: error.localizedDescription))
                 }
+                return
             }
         }
     }

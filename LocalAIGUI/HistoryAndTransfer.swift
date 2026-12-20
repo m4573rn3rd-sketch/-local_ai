@@ -16,10 +16,11 @@ struct PersistedChatMessage: Codable, Identifiable, Equatable {
     var toolName: String? = nil
     var modelLabel: String? = nil
     var contextContent: String? = nil
+    var generatedImagePaths: [String] = []
     var subMessages: [PersistedChatMessage] = []
 
     enum CodingKeys: String, CodingKey {
-        case id, role, content, thinking, stats, toolName, modelLabel, contextContent, subMessages
+        case id, role, content, thinking, stats, toolName, modelLabel, contextContent, generatedImagePaths, subMessages
     }
 
     init(
@@ -31,6 +32,7 @@ struct PersistedChatMessage: Codable, Identifiable, Equatable {
         toolName: String? = nil,
         modelLabel: String? = nil,
         contextContent: String? = nil,
+        generatedImagePaths: [String] = [],
         subMessages: [PersistedChatMessage] = []
     ) {
         self.id = id
@@ -41,6 +43,7 @@ struct PersistedChatMessage: Codable, Identifiable, Equatable {
         self.toolName = toolName
         self.modelLabel = modelLabel
         self.contextContent = contextContent
+        self.generatedImagePaths = generatedImagePaths
         self.subMessages = subMessages
     }
 
@@ -54,6 +57,7 @@ struct PersistedChatMessage: Codable, Identifiable, Equatable {
         toolName = try c.decodeIfPresent(String.self, forKey: .toolName)
         modelLabel = try c.decodeIfPresent(String.self, forKey: .modelLabel)
         contextContent = try c.decodeIfPresent(String.self, forKey: .contextContent)
+        generatedImagePaths = try c.decodeIfPresent([String].self, forKey: .generatedImagePaths) ?? []
         subMessages = try c.decodeIfPresent([PersistedChatMessage].self, forKey: .subMessages) ?? []
     }
 }
