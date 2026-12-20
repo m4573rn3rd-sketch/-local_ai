@@ -291,6 +291,26 @@ struct ContentView: View {
                     HelpSheetView(viewModel: viewModel)
                 }
         }
+        .background {
+            EmptyView()
+                .sheet(
+                    isPresented: Binding(
+                        get: { viewModel.activeSubchatParentID != nil },
+                        set: { isOpen in
+                            if !isOpen {
+                                viewModel.closeSubchat()
+                            }
+                        }
+                    )
+                ) {
+                    SubConversationSheet(
+                        viewModel: viewModel,
+                        voice: voice,
+                        externalAPIs: externalAPIs,
+                        mcpStore: mcpStore
+                    )
+                }
+        }
     }
 
     private var statusBar: some View {
@@ -348,9 +368,15 @@ struct ContentView: View {
                         .padding(.top, 80)
                     } else {
                         ForEach(viewModel.messages) { msg in
-                            MessageBubble(item: msg, onSpeak: { text in
-                                voice.speakText(text)
-                            })
+                            MessageBubble(
+                                item: msg,
+                                onSpeak: { text in
+                                    voice.speakText(text)
+                                },
+                                onOpenSubchat: msg.role == .assistant && !msg.content.isEmpty ? {
+                                    viewModel.openSubchat(for: msg.id)
+                                } : nil
+                            )
                             .id(msg.id)
                         }
                     }
@@ -546,6 +572,7 @@ struct ContentView: View {
 private struct MessageBubble: View {
     let item: ChatMessageItem
     var onSpeak: ((String) -> Void)? = nil
+    var onOpenSubchat: (() -> Void)? = nil
     @State private var showThinking = false
 
     var body: some View {
@@ -613,12 +640,32 @@ private struct MessageBubble: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
 
-                        if !item.stats.isEmpty {
-                            HStack {
-                                Text(item.stats)
-                                    .font(.caption2)
-                                    .foregroundStyle(.tertiary)
+                        if !item.stats.isEmpty || onOpenSubchat != nil {
+                            HStack(spacing: 8) {
+                                if !item.stats.isEmpty {
+                                    Text(item.stats)
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                }
                                 Spacer()
+                                if let onOpenSubchat, !item.content.isEmpty {
+                                    let subCount = item.subMessages.filter { $0.role == .user || ($0.role == .assistant && !$0.content.isEmpty) }.count
+                                    Button(action: onOpenSubchat) {
+                                        HStack(spacing: 3) {
+                                            Image(systemName: "bubble.left.and.bubble.right")
+                                                .font(.caption2)
+                                            Text(subCount > 0 ? "\(subCount) sub-chat" : "Sub-chat")
+                                                .font(.caption2.weight(.medium))
+                                        }
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(subCount > 0 ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.10))
+                                        .foregroundStyle(subCount > 0 ? Color.accentColor : .secondary)
+                                        .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("Double-click response or click to open a sub-conversation within full chat context")
+                                }
                                 if let onSpeak, !item.content.isEmpty {
                                     Button {
                                         onSpeak(item.content)
@@ -648,7 +695,15 @@ private struct MessageBubble: View {
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .overlay(
                         RoundedRectangle(cornerRadius: 12)
-                            .stroke(Color.secondary.opacity(0.15), lineWidth: 1)
+                            .stroke(
+                                item.subMessages.isEmpty ? Color.secondary.opacity(0.15) : Color.accentColor.opacity(0.35),
+                                lineWidth: 1
+                            )
+                    )
+                    .simultaneousGesture(
+                        TapGesture(count: 2).onEnded {
+                            onOpenSubchat?()
+                        }
                     )
 
                 case .tool:
@@ -3277,5 +3332,225 @@ private struct CapabilityBadge: View {
             .background(tint.opacity(0.14))
             .clipShape(Capsule())
             .lineLimit(1)
+    }
+}
+
+private struct SubConversationSheet: View {
+    @ObservedObject var viewModel: ChatViewModel
+    @ObservedObject var voice: VoiceController
+    @ObservedObject var externalAPIs: ExternalAPISettingsStore
+    @ObservedObject var mcpStore: MCPSettingsStore
+    @State private var showParentFull = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Header
+            HStack(spacing: 10) {
+                Image(systemName: "bubble.left.and.bubble.right.fill")
+                    .font(.title3)
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Sub-Conversation")
+                        .font(.headline)
+                    Text("Scoped to this response • Full context: \(viewModel.contextTurnCount) main messages")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+
+                // Compact model switcher inside sub-conversation
+                Menu {
+                    Section("Local Models (Metal)") {
+                        ForEach(viewModel.availableModels, id: \.self) { url in
+                            Button(url.lastPathComponent) {
+                                viewModel.selectModel(.local(url))
+                            }
+                        }
+                    }
+                    Section("Cloud APIs") {
+                        ForEach(ExternalAPIProvider.allCases) { provider in
+                            Menu(provider.displayName) {
+                                ForEach(provider.suggestedModels, id: \.self) { m in
+                                    Button(m) {
+                                        viewModel.selectCloudModel(provider: provider, model: m)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !mcpStore.servers.isEmpty {
+                        Section("External MCP Servers") {
+                            ForEach(mcpStore.servers) { srv in
+                                Button(srv.name) {
+                                    viewModel.selectMCPModel(serverID: srv.id)
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    Label(viewModel.activeModelDisplayName, systemImage: "cpu")
+                        .font(.caption)
+                        .lineLimit(1)
+                }
+                .menuStyle(.borderedButton)
+                .controlSize(.small)
+                .frame(maxWidth: 210)
+                .help("Switch model for this sub-conversation (keeps full context)")
+
+                if !viewModel.activeSubchatMessages.isEmpty {
+                    Button {
+                        viewModel.promoteSubchatToMain()
+                    } label: {
+                        Label("Add Recap to Main", systemImage: "arrow.uturn.left.circle")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Insert a summary of this sub-conversation into the main chat")
+
+                    Button(role: .destructive) {
+                        viewModel.clearSubchat()
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Clear this sub-conversation")
+                }
+
+                Button("Done") {
+                    viewModel.closeSubchat()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(.bar)
+
+            Divider()
+
+            // Anchored parent response
+            if let parent = viewModel.activeSubchatParent {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Label("Anchored Response", systemImage: "pin.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                        if let m = parent.modelLabel, !m.isEmpty {
+                            Text(m)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button(showParentFull ? "Collapse" : "Expand") {
+                            withAnimation(.easeInOut(duration: 0.15)) {
+                                showParentFull.toggle()
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .font(.caption2)
+                        .foregroundStyle(Color.accentColor)
+                    }
+
+                    ScrollView {
+                        Text(parent.content)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: showParentFull ? 200 : 68)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(Color.accentColor.opacity(0.06))
+
+                Divider()
+            }
+
+            // Sub-conversation messages
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        if viewModel.activeSubchatMessages.isEmpty {
+                            VStack(spacing: 8) {
+                                Image(systemName: "text.bubble")
+                                    .font(.system(size: 30))
+                                    .foregroundStyle(.secondary)
+                                Text("Ask a follow-up about this response")
+                                    .font(.subheadline.weight(.semibold))
+                                Text("The AI sees the entire main conversation plus this anchored response, without cluttering your main chat.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.center)
+                                    .frame(maxWidth: 420)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 56)
+                        } else {
+                            ForEach(viewModel.activeSubchatMessages) { subMsg in
+                                MessageBubble(
+                                    item: subMsg,
+                                    onSpeak: { text in voice.speakText(text) }
+                                )
+                                .id(subMsg.id)
+                            }
+                        }
+                    }
+                    .padding(16)
+                }
+                .onChange(of: viewModel.activeSubchatMessages.count) {
+                    if let last = viewModel.activeSubchatMessages.last {
+                        withAnimation(.easeOut(duration: 0.15)) {
+                            proxy.scrollTo(last.id, anchor: .bottom)
+                        }
+                    }
+                }
+                .onChange(of: viewModel.activeSubchatMessages.last?.content) {
+                    if let last = viewModel.activeSubchatMessages.last {
+                        proxy.scrollTo(last.id, anchor: .bottom)
+                    }
+                }
+            }
+
+            Divider()
+
+            // Sub-conversation input bar
+            HStack(spacing: 8) {
+                TextField("Ask a follow-up inside this sub-conversation…", text: $viewModel.subchatInputText)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit {
+                        viewModel.sendSubchatMessage()
+                    }
+                    .disabled(viewModel.isSubchatGenerating || viewModel.isLoadingModel)
+
+                if viewModel.isSubchatGenerating {
+                    Button {
+                        viewModel.stopSubchatGenerating()
+                    } label: {
+                        Label("Stop", systemImage: "stop.circle.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                } else {
+                    Button {
+                        viewModel.sendSubchatMessage()
+                    } label: {
+                        Label("Send", systemImage: "paperplane.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(
+                        viewModel.subchatInputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            || viewModel.isLoadingModel
+                            || viewModel.isGenerating
+                    )
+                }
+            }
+            .padding(12)
+            .background(.bar)
+        }
+        .frame(minWidth: 700, idealWidth: 760, minHeight: 540, idealHeight: 620)
     }
 }

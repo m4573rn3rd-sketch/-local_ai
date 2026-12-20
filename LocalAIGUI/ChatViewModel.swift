@@ -51,7 +51,7 @@ struct ChatMessageItem: Identifiable {
         case error
     }
 
-    let id = UUID()
+    var id = UUID()
     let role: Role
     var content: String
     var thinking: String = ""
@@ -60,6 +60,7 @@ struct ChatMessageItem: Identifiable {
     var modelLabel: String? = nil
     var contextContent: String? = nil
     var attachmentLabels: [String] = []
+    var subMessages: [ChatMessageItem] = []
 }
 
 struct PendingToolApproval: Identifiable {
@@ -135,6 +136,9 @@ final class ChatViewModel: ObservableObject {
     @Published private(set) var loadedModelDesc: String = ""
     @Published var customSystemPrompt: String = ChatViewModel.defaultSystemPrompt
     @Published var pendingApproval: PendingToolApproval?
+    @Published var activeSubchatParentID: UUID? = nil
+    @Published var subchatInputText: String = ""
+    @Published var isSubchatGenerating: Bool = false
     @Published var mcpServerRunning: Bool = false
     @Published var mcpServerHost: String = "0.0.0.0"
     @Published var mcpServerPortText: String = "8090"
@@ -190,6 +194,7 @@ final class ChatViewModel: ObservableObject {
     private var apiMessages: [[String: Any]] = []
     private var approvedTools: Set<String> = []
     private var activeTask: Task<Void, Never>?
+    private var subchatTask: Task<Void, Never>?
     private var modelSwitchTask: Task<Void, Never>?
     private var modelSwitchGeneration: UInt64 = 0
     private var currentSessionCreatedAt = Date()
@@ -369,7 +374,9 @@ final class ChatViewModel: ObservableObject {
         // 1. Immediately abort any running generation and capture in-flight tasks to await sequentially
         engine?.requestAbort()
         let priorGenTask = activeTask
+        let priorSubTask = subchatTask
         stopGenerating()
+        stopSubchatGenerating()
         let priorSwitchTask = modelSwitchTask
         priorSwitchTask?.cancel()
 
@@ -392,6 +399,7 @@ final class ChatViewModel: ObservableObject {
         // Guarantees at most ONE GGUF model is ever allocated in Apple Silicon unified memory!
         modelSwitchTask = Task { [weak self] in
             await priorGenTask?.value
+            await priorSubTask?.value
             await priorSwitchTask?.value
 
             guard let self else { return }
@@ -471,7 +479,9 @@ final class ChatViewModel: ObservableObject {
         modelSwitchGeneration &+= 1
         engine?.requestAbort()
         let priorGenTask = activeTask
+        let priorSubTask = subchatTask
         stopGenerating()
+        stopSubchatGenerating()
         let priorSwitchTask = modelSwitchTask
         priorSwitchTask?.cancel()
         selectedModelURL = nil
@@ -481,6 +491,7 @@ final class ChatViewModel: ObservableObject {
         modelStatus = "Model unloaded"
         modelSwitchTask = Task { [weak self] in
             await priorGenTask?.value
+            await priorSubTask?.value
             await priorSwitchTask?.value
             guard let self, let old = self.engine else { return }
             self.engine = nil
@@ -581,8 +592,8 @@ final class ChatViewModel: ObservableObject {
         savedSessions = archive.sessions
     }
 
-    func persistCurrentSession() {
-        let persisted = messages.compactMap { m -> PersistedChatMessage? in
+    private static func toPersisted(_ items: [ChatMessageItem]) -> [PersistedChatMessage] {
+        items.compactMap { m -> PersistedChatMessage? in
             if m.role == .assistant && m.content.isEmpty && m.thinking.isEmpty {
                 return nil
             }
@@ -601,9 +612,37 @@ final class ChatViewModel: ObservableObject {
                 stats: m.stats,
                 toolName: m.toolName,
                 modelLabel: m.modelLabel,
-                contextContent: m.contextContent
+                contextContent: m.contextContent,
+                subMessages: toPersisted(m.subMessages)
             )
         }
+    }
+
+    private static func fromPersisted(_ items: [PersistedChatMessage]) -> [ChatMessageItem] {
+        items.map { pm in
+            let role: ChatMessageItem.Role
+            switch pm.role {
+            case .user: role = .user
+            case .assistant: role = .assistant
+            case .tool: role = .tool
+            case .error: role = .error
+            }
+            return ChatMessageItem(
+                id: pm.id,
+                role: role,
+                content: pm.content,
+                thinking: pm.thinking,
+                stats: stripANSI(pm.stats),
+                toolName: pm.toolName,
+                modelLabel: pm.modelLabel,
+                contextContent: pm.contextContent,
+                subMessages: fromPersisted(pm.subMessages)
+            )
+        }
+    }
+
+    func persistCurrentSession() {
+        let persisted = Self.toPersisted(messages)
         guard !persisted.isEmpty else { return }
         let firstUser = persisted.first(where: { $0.role == .user })?.content ?? "Conversation"
         let title = String(firstUser.replacingOccurrences(of: "\n", with: " ").prefix(64))
@@ -625,28 +664,13 @@ final class ChatViewModel: ObservableObject {
     func restoreSession(_ session: SavedChatSession) {
         guard session.id != currentSessionID || messages.isEmpty else { return }
         stopGenerating()
+        stopSubchatGenerating()
+        activeSubchatParentID = nil
         persistCurrentSession()
         currentSessionID = session.id
         currentSessionCreatedAt = session.createdAt
         currentSessionFolderID = session.folderID
-        messages = session.messages.map { pm in
-            let role: ChatMessageItem.Role
-            switch pm.role {
-            case .user: role = .user
-            case .assistant: role = .assistant
-            case .tool: role = .tool
-            case .error: role = .error
-            }
-            return ChatMessageItem(
-                role: role,
-                content: pm.content,
-                thinking: pm.thinking,
-                stats: Self.stripANSI(pm.stats),
-                toolName: pm.toolName,
-                modelLabel: pm.modelLabel,
-                contextContent: pm.contextContent
-            )
-        }
+        messages = Self.fromPersisted(session.messages)
         rebuildAPIMessagesFromUI()
         if let eng = engine {
             Task { await eng.resetCache() }
@@ -888,6 +912,7 @@ final class ChatViewModel: ObservableObject {
         modelSwitchTask?.cancel()
         engine?.requestAbort()
         stopGenerating()
+        stopSubchatGenerating()
         let old = engine
         engine = nil
         old?.releaseResourcesSync()
@@ -900,6 +925,8 @@ final class ChatViewModel: ObservableObject {
 
     func clearConversation(inFolder explicitFolderID: UUID? = nil) {
         stopGenerating()
+        stopSubchatGenerating()
+        activeSubchatParentID = nil
         persistCurrentSession()
         currentSessionID = UUID()
         currentSessionCreatedAt = Date()
@@ -1273,6 +1300,264 @@ final class ChatViewModel: ObservableObject {
                 }
                 messages.append(ChatMessageItem(role: .error, content: error.localizedDescription))
                 return
+            }
+        }
+    }
+
+    // MARK: - Sub-Conversations (Threaded Dive-Ins Within Full Context)
+
+    var activeSubchatParent: ChatMessageItem? {
+        guard let pid = activeSubchatParentID else { return nil }
+        return messages.first(where: { $0.id == pid })
+    }
+
+    var activeSubchatMessages: [ChatMessageItem] {
+        activeSubchatParent?.subMessages ?? []
+    }
+
+    func openSubchat(for messageID: UUID) {
+        guard let msg = messages.first(where: { $0.id == messageID }),
+              msg.role == .assistant,
+              !msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return
+        }
+        activeSubchatParentID = messageID
+    }
+
+    func closeSubchat() {
+        stopSubchatGenerating()
+        persistCurrentSession()
+        activeSubchatParentID = nil
+    }
+
+    func stopSubchatGenerating() {
+        if isSubchatGenerating {
+            engine?.requestAbort()
+        }
+        subchatTask?.cancel()
+        subchatTask = nil
+        isSubchatGenerating = false
+        if let pid = activeSubchatParentID,
+           let pIdx = messages.firstIndex(where: { $0.id == pid }),
+           let last = messages[pIdx].subMessages.last,
+           last.role == .assistant,
+           last.content.isEmpty,
+           last.thinking.isEmpty {
+            messages[pIdx].subMessages.removeLast()
+        }
+    }
+
+    func clearSubchat() {
+        stopSubchatGenerating()
+        guard let pid = activeSubchatParentID,
+              let pIdx = messages.firstIndex(where: { $0.id == pid }) else { return }
+        messages[pIdx].subMessages.removeAll()
+        persistCurrentSession()
+    }
+
+    func promoteSubchatToMain() {
+        guard let pid = activeSubchatParentID,
+              let pIdx = messages.firstIndex(where: { $0.id == pid }) else { return }
+        let thread = messages[pIdx].subMessages.filter {
+            ($0.role == .user || $0.role == .assistant) && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        guard !thread.isEmpty else { return }
+        let recapLines = thread.suffix(4).map { item -> String in
+            let who = item.role == .user ? "Follow-up" : "Sub-reply"
+            let clipped = item.content.count > 600 ? String(item.content.prefix(600)) + "…" : item.content
+            return "**\(who):** \(clipped)"
+        }
+        let summaryBody = "From sub-conversation thread:\n\n" + recapLines.joined(separator: "\n\n")
+        messages.append(ChatMessageItem(
+            role: .assistant,
+            content: summaryBody,
+            modelLabel: "Sub-chat Recap"
+        ))
+        rebuildAPIMessagesFromUI()
+        persistCurrentSession()
+        closeSubchat()
+    }
+
+    func sendSubchatMessage() {
+        let trimmed = subchatInputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !isSubchatGenerating,
+              !isGenerating,
+              !isLoadingModel,
+              let parentID = activeSubchatParentID,
+              let parentIdx = messages.firstIndex(where: { $0.id == parentID }) else {
+            return
+        }
+
+        let chosenProvider: ExternalAPIProvider?
+        let chosenMCP: MCPServerConfig?
+        if case .external(let provider) = activeSelection {
+            guard externalAPIs.hasKey(for: provider) else {
+                messages[parentIdx].subMessages.append(ChatMessageItem(
+                    role: .error,
+                    content: "Please add your \(provider.displayName) API key in Settings (⌘,) → External APIs first."
+                ))
+                return
+            }
+            chosenProvider = provider
+            chosenMCP = nil
+        } else if case .mcp(let serverID) = activeSelection {
+            guard let srv = mcpStore.server(for: serverID) else {
+                messages[parentIdx].subMessages.append(ChatMessageItem(
+                    role: .error,
+                    content: "Selected MCP server no longer exists."
+                ))
+                return
+            }
+            chosenProvider = nil
+            chosenMCP = srv
+        } else {
+            guard engine != nil else {
+                messages[parentIdx].subMessages.append(ChatMessageItem(
+                    role: .error,
+                    content: "No model loaded yet."
+                ))
+                return
+            }
+            chosenProvider = nil
+            chosenMCP = nil
+        }
+
+        subchatInputText = ""
+        messages[parentIdx].subMessages.append(ChatMessageItem(role: .user, content: trimmed))
+
+        let sysMsg = ConversationStore.buildSystemMessage(
+            base: baseSystemPrompt,
+            toolsEnabled: false,
+            memoryStore: memoryStore
+        )
+        let persistedMain = Self.toPersisted(messages)
+        let persistedSub = Self.toPersisted(messages[parentIdx].subMessages)
+        let parentText = messages[parentIdx].content
+        let payloadMessages = CrossModelContextBuilder.buildSubConversationAPIMessages(
+            systemMessage: sysMsg,
+            mainMessages: persistedMain,
+            parentResponseText: parentText,
+            subMessages: persistedSub
+        )
+
+        let assistantItem = ChatMessageItem(
+            role: .assistant,
+            content: "",
+            modelLabel: activeModelDisplayName
+        )
+        let assistantID = assistantItem.id
+        messages[parentIdx].subMessages.append(assistantItem)
+        isSubchatGenerating = true
+
+        let localEngine = engine
+        let temp = temperature
+        let curTopP = topP
+        let curTopK = topK
+        let curMaxTokens = maxOutputTokens
+        let thinking = enableThinking
+
+        subchatTask = Task { [weak self] in
+            guard let self else { return }
+            let callbacks = StreamCallbacks(
+                onThinking: { [weak self] chunk in
+                    Task { @MainActor in
+                        guard let self,
+                              let pIdx = self.messages.firstIndex(where: { $0.id == parentID }),
+                              let sIdx = self.messages[pIdx].subMessages.firstIndex(where: { $0.id == assistantID }) else { return }
+                        self.messages[pIdx].subMessages[sIdx].thinking += chunk
+                    }
+                },
+                onContent: { [weak self] chunk in
+                    Task { @MainActor in
+                        guard let self,
+                              let pIdx = self.messages.firstIndex(where: { $0.id == parentID }),
+                              let sIdx = self.messages[pIdx].subMessages.firstIndex(where: { $0.id == assistantID }) else { return }
+                        self.messages[pIdx].subMessages[sIdx].content += chunk
+                    }
+                }
+            )
+
+            do {
+                let res: (content: String, thinking: String, toolCalls: [ToolCallItem], timings: [String: Any], interrupted: Bool)
+                if let provider = chosenProvider {
+                    let key = self.externalAPIs.apiKey(for: provider)
+                    let modelName = self.externalAPIs.modelName(for: provider)
+                    res = try await ExternalAPIClient.generate(
+                        provider: provider,
+                        apiKey: key,
+                        model: modelName,
+                        messages: payloadMessages,
+                        tools: nil,
+                        temperature: temp,
+                        maxTokens: curMaxTokens,
+                        topP: curTopP,
+                        enableThinking: thinking,
+                        callbacks: callbacks
+                    )
+                } else if let mcp = chosenMCP {
+                    res = try await MCPClient.generate(
+                        server: mcp,
+                        modelOverride: mcp.modelName,
+                        messages: payloadMessages,
+                        tools: nil,
+                        temperature: temp,
+                        maxTokens: curMaxTokens,
+                        topP: curTopP,
+                        callbacks: callbacks
+                    )
+                } else if let engine = localEngine {
+                    res = try await engine.generate(
+                        messages: payloadMessages,
+                        tools: nil,
+                        temperature: temp,
+                        maxTokens: curMaxTokens,
+                        enableThinking: thinking,
+                        topP: curTopP,
+                        topK: curTopK,
+                        callbacks: callbacks
+                    )
+                } else {
+                    throw NSError(domain: "ChatViewModel", code: 1, userInfo: [NSLocalizedDescriptionKey: "No model selected."])
+                }
+
+                await MainActor.run {
+                    let promptToks = (res.timings["prompt_n"] as? Int) ?? 0
+                    let outToks = (res.timings["predicted_n"] as? Int) ?? 0
+                    if promptToks > 0 || outToks > 0 {
+                        let isRemote = (chosenProvider != nil || chosenMCP != nil)
+                        let pKey: String? = chosenProvider?.rawValue ?? (chosenMCP != nil ? "mcp" : nil)
+                        self.sessionTokenUsage.record(isCloud: isRemote, providerKey: pKey, promptTokens: promptToks, completionTokens: outToks)
+                        self.tokenUsage = self.historyStore.recordTokenUsage(isCloud: isRemote, providerKey: pKey, promptTokens: promptToks, completionTokens: outToks).tokenUsage
+                    }
+
+                    if let pIdx = self.messages.firstIndex(where: { $0.id == parentID }),
+                       let sIdx = self.messages[pIdx].subMessages.firstIndex(where: { $0.id == assistantID }) {
+                        if res.interrupted && res.content.isEmpty && res.thinking.isEmpty {
+                            self.messages[pIdx].subMessages.remove(at: sIdx)
+                        } else {
+                            self.messages[pIdx].subMessages[sIdx].content = res.content
+                            self.messages[pIdx].subMessages[sIdx].thinking = res.thinking
+                            self.messages[pIdx].subMessages[sIdx].stats = Self.stripANSI(formatStats(timings: res.timings))
+                        }
+                    }
+                    self.isSubchatGenerating = false
+                    self.subchatTask = nil
+                    self.persistCurrentSession()
+                }
+            } catch {
+                await MainActor.run {
+                    if let pIdx = self.messages.firstIndex(where: { $0.id == parentID }) {
+                        if let sIdx = self.messages[pIdx].subMessages.firstIndex(where: { $0.id == assistantID }),
+                           self.messages[pIdx].subMessages[sIdx].content.isEmpty && self.messages[pIdx].subMessages[sIdx].thinking.isEmpty {
+                            self.messages[pIdx].subMessages.remove(at: sIdx)
+                        }
+                        self.messages[pIdx].subMessages.append(ChatMessageItem(role: .error, content: error.localizedDescription))
+                    }
+                    self.isSubchatGenerating = false
+                    self.subchatTask = nil
+                    self.persistCurrentSession()
+                }
             }
         }
     }

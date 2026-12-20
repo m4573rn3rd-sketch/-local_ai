@@ -669,4 +669,51 @@ final class MemoryStoreTests: XCTestCase {
         XCTAssertEqual(rebuilt[3]["role"] as? String, "user")
         XCTAssertEqual(rebuilt[3]["content"] as? String, "Now add a /health route")
     }
+
+    func testSubConversationContextAndPersistence() throws {
+        let dir = tempDir.appendingPathComponent("subchat-history")
+        let hStore = ChatHistoryStore(directory: dir)
+
+        let parentResp = PersistedChatMessage(
+            role: .assistant,
+            content: "Here is a Flask app with / and /health routes.",
+            modelLabel: "Qwen3.5-4B-Q4_K_M.gguf",
+            subMessages: [
+                PersistedChatMessage(role: .user, content: "Explain the /health route in detail"),
+                PersistedChatMessage(role: .assistant, content: "The /health route returns HTTP 200 JSON.", modelLabel: "Gemini: gemini-2.5-flash")
+            ]
+        )
+        let session = SavedChatSession(
+            title: "Flask App",
+            modelName: "Qwen3.5-4B-Q4_K_M.gguf",
+            messages: [
+                PersistedChatMessage(role: .user, content: "Build a Flask app"),
+                parentResp
+            ]
+        )
+        _ = hStore.upsertSession(session)
+
+        // Verify subMessages persist & reload cleanly
+        let reloaded = try XCTUnwrap(hStore.loadArchive().sessions.first(where: { $0.id == session.id }))
+        XCTAssertEqual(reloaded.messages.count, 2)
+        XCTAssertEqual(reloaded.messages[1].subMessages.count, 2)
+        XCTAssertEqual(reloaded.messages[1].subMessages[1].modelLabel, "Gemini: gemini-2.5-flash")
+
+        // Verify sub-conversation API payload carries BOTH full main conversation AND anchored focus + sub turns
+        let sys: [String: Any] = ["role": "system", "content": "Be concise."]
+        let subPayload = CrossModelContextBuilder.buildSubConversationAPIMessages(
+            systemMessage: sys,
+            mainMessages: reloaded.messages,
+            parentResponseText: parentResp.content,
+            subMessages: reloaded.messages[1].subMessages + [
+                PersistedChatMessage(role: .user, content: "Should it return uptime too?")
+            ]
+        )
+        let sysText = try XCTUnwrap(subPayload.first?["content"] as? String)
+        XCTAssertTrue(sysText.contains("Focused Sub-Conversation Thread"))
+        XCTAssertTrue(sysText.contains("Here is a Flask app with / and /health routes."))
+        // Main turns + sub turns alternate strictly: system, user, assistant, user, assistant, user
+        XCTAssertEqual(subPayload.map { $0["role"] as? String }, ["system", "user", "assistant", "user", "assistant", "user"])
+        XCTAssertEqual(subPayload.last?["content"] as? String, "Should it return uptime too?")
+    }
 }
