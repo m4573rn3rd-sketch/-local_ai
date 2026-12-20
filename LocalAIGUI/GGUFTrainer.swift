@@ -244,8 +244,11 @@ final class SwiftLlamaModel {
     /// Loads weights back from a previously exported F32 custom `.gguf` file to continue training.
     func loadWeightsIfCompatible(from ggufURL: URL) -> Bool {
         var metaCtx: OpaquePointer? = nil
-        let params = gguf_init_params(no_alloc: false, ctx: &metaCtx)
-        guard let gctx = gguf_init_from_file(ggufURL.path, params) else { return false }
+        let gctx: OpaquePointer? = withUnsafeMutablePointer(to: &metaCtx) { metaPtr in
+            let params = gguf_init_params(no_alloc: false, ctx: metaPtr)
+            return gguf_init_from_file(ggufURL.path, params)
+        }
+        guard let gctx else { return false }
         defer {
             gguf_free(gctx)
             if let m = metaCtx { ggml_free(m) }
@@ -1029,44 +1032,49 @@ final class GGUFTrainerViewModel: ObservableObject {
         let samplePrompt = liveSamplePrompt
         statusLine = "Initializing \(cfg.preset.label) Llama transformer in Swift…"
 
-        trainingTask = Task.detached(priority: .userInitiated) {
+        let progressHandler: @Sendable (TrainingProgressPoint, String?) -> Void = { [weak self] point, preview in
+            guard let target = self else { return }
+            Task { @MainActor in
+                target.progressPoints.append(point)
+                target.statusLine = String(
+                    format: "Step %d / %d • Loss %.4f • %.0f tok/s",
+                    point.step, point.totalSteps, point.loss, point.tokensPerSec
+                )
+                if let preview {
+                    target.liveSampleText = preview
+                }
+            }
+        }
+
+        trainingTask = Task.detached(priority: .userInitiated) { [weak self] in
             do {
                 let res = try await Self.runTraining(
                     datasetText: rawText,
                     config: cfg,
                     samplePrompt: samplePrompt,
-                    onProgress: { point, preview in
-                        Task { @MainActor [weak self] in
-                            guard let self else { return }
-                            self.progressPoints.append(point)
-                            self.statusLine = String(
-                                format: "Step %d / %d • Loss %.4f • %.0f tok/s",
-                                point.step, point.totalSteps, point.loss, point.tokensPerSec
-                            )
-                            if let preview {
-                                self.liveSampleText = preview
-                            }
-                        }
-                    }
+                    onProgress: progressHandler
                 )
-                await MainActor.run { [weak self] in
-                    guard let self else { return }
-                    self.isTraining = false
-                    self.lastResult = res
-                    self.liveSampleText = res.sampleOutput
-                    self.statusLine = String(
-                        format: "Saved %@ (%.2f MB, final loss %.4f) — ready to load on Metal!",
-                        res.outputURL.lastPathComponent,
-                        Double(res.fileSizeBytes) / (1024.0 * 1024.0),
-                        res.finalLoss
-                    )
-                    onFinished?(res.outputURL)
+                if let target = self {
+                    await MainActor.run {
+                        target.isTraining = false
+                        target.lastResult = res
+                        target.liveSampleText = res.sampleOutput
+                        target.statusLine = String(
+                            format: "Saved %@ (%.2f MB, final loss %.4f) — ready to load on Metal!",
+                            res.outputURL.lastPathComponent,
+                            Double(res.fileSizeBytes) / (1024.0 * 1024.0),
+                            res.finalLoss
+                        )
+                        onFinished?(res.outputURL)
+                    }
                 }
             } catch {
-                await MainActor.run { [weak self] in
-                    self?.isTraining = false
-                    self?.errorMessage = error.localizedDescription
-                    self?.statusLine = "Training failed."
+                if let target = self {
+                    await MainActor.run {
+                        target.isTraining = false
+                        target.errorMessage = error.localizedDescription
+                        target.statusLine = "Training failed."
+                    }
                 }
             }
         }

@@ -565,6 +565,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "com.local.local-aiTests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				OTHER_SWIFT_FLAGS = "$(inherited) -Xcc -DACCELERATE_NEW_LAPACK";
 				SWIFT_VERSION = 5.0;
 			};
 			name = Debug;
@@ -583,6 +584,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "com.local.local-aiTests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				OTHER_SWIFT_FLAGS = "$(inherited) -Xcc -DACCELERATE_NEW_LAPACK";
 				SWIFT_VERSION = 5.0;
 			};
 			name = Release;
@@ -612,6 +614,7 @@
 				MARKETING_VERSION = 1.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.local.LocalAIGUI;
 				PRODUCT_NAME = LocalAI;
+				OTHER_SWIFT_FLAGS = "$(inherited) -Xcc -DACCELERATE_NEW_LAPACK";
 				SWIFT_VERSION = 5.0;
 			};
 			name = Debug;
@@ -641,6 +644,7 @@
 				MARKETING_VERSION = 1.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.local.LocalAIGUI;
 				PRODUCT_NAME = LocalAI;
+				OTHER_SWIFT_FLAGS = "$(inherited) -Xcc -DACCELERATE_NEW_LAPACK";
 				SWIFT_VERSION = 5.0;
 			};
 			name = Release;

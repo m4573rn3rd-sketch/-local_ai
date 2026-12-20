@@ -446,8 +446,8 @@ private enum ScreenshotExporter {
 
         // Let SwiftUI complete layout & state updates
         for _ in 0..<5 {
-            RunLoop.current.run(until: Date().addingTimeInterval(0.08))
-            try? await Task.sleep(nanoseconds: 60_000_000)
+            hosting.layoutSubtreeIfNeeded()
+            try? await Task.sleep(nanoseconds: 80_000_000)
         }
         hosting.layoutSubtreeIfNeeded()
 
