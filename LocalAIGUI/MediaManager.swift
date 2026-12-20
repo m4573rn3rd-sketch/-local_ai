@@ -187,6 +187,10 @@ private struct MediaLibraryDisk: Codable {
     var items: [MediaItem] = []
 }
 
+extension Notification.Name {
+    static let localAIMediaLibraryDidChange = Notification.Name("LocalAIMediaLibraryDidChange")
+}
+
 /// Persists AI-generated images and metadata in `~/Documents/LocalAI/media/`.
 final class MediaLibraryStore {
     static var shared: MediaLibraryStore {
@@ -225,6 +229,7 @@ final class MediaLibraryStore {
         current.removeAll { $0.id == item.id }
         current.insert(item, at: 0)
         saveItems(current)
+        NotificationCenter.default.post(name: .localAIMediaLibraryDidChange, object: nil)
         return current
     }
 
@@ -236,6 +241,7 @@ final class MediaLibraryStore {
         }
         current.removeAll { $0.id == id }
         saveItems(current)
+        NotificationCenter.default.post(name: .localAIMediaLibraryDidChange, object: nil)
         return current
     }
 
@@ -717,6 +723,7 @@ final class MediaManagerViewModel: NSObject, ObservableObject, URLSessionDownloa
     private var downloadSession: URLSession?
     private var currentDownloadTask: URLSessionDownloadTask?
     private var currentDownloadModel: DownloadableImageModel?
+    private var mediaChangeObserver: NSObjectProtocol?
 
     var onAttachImageToChat: ((URL) -> Void)?
 
@@ -736,6 +743,21 @@ final class MediaManagerViewModel: NSObject, ObservableObject, URLSessionDownloa
         selectedMCPServerID = mcpStore?.servers.first?.id
         if selectedLocalModelURL == nil && externalAPIs.hasKey(for: .gemini) {
             selectedBackend = .nanoBanana3
+        }
+        mediaChangeObserver = NotificationCenter.default.addObserver(
+            forName: .localAIMediaLibraryDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshLibrary()
+            }
+        }
+    }
+
+    deinit {
+        if let obs = mediaChangeObserver {
+            NotificationCenter.default.removeObserver(obs)
         }
     }
 

@@ -9,15 +9,205 @@ final class LocalAIAppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+/// Tracks all open independent Local AI windows, routes Menu Bar commands to the focused window,
+/// and shares settings/API keys/MCP servers/Media Manager safely across windows.
+@MainActor
+final class AppWindowRegistry: ObservableObject {
+    let externalAPIs = ExternalAPISettingsStore()
+    let mcpStore = MCPSettingsStore()
+    let primaryViewModel: ChatViewModel
+    lazy var sharedMediaManager: MediaManagerViewModel = {
+        let mgr = MediaManagerViewModel(externalAPIs: externalAPIs, mcpStore: mcpStore)
+        mgr.onAttachImageToChat = { [weak self] url in
+            self?.activeViewModel.addAttachments(urls: [url])
+        }
+        return mgr
+    }()
+
+    @Published private(set) var focusedViewModel: ChatViewModel?
+    private var openWindows: [UUID: WeakWindowBox] = [:]
+    private var primaryClaimed = false
+
+    private final class WeakWindowBox {
+        weak var vm: ChatViewModel?
+        init(_ vm: ChatViewModel) { self.vm = vm }
+    }
+
+    init(autoLoadModel: Bool) {
+        self.primaryViewModel = ChatViewModel(
+            externalAPIs: externalAPIs,
+            mcpStore: mcpStore,
+            autoLoadModel: autoLoadModel,
+            isSecondaryWindow: false
+        )
+        self.focusedViewModel = primaryViewModel
+        self.openWindows[primaryViewModel.windowID] = WeakWindowBox(primaryViewModel)
+    }
+
+    var activeViewModel: ChatViewModel {
+        focusedViewModel ?? primaryViewModel
+    }
+
+    /// Returns the primary ViewModel for the very first window, and a brand-new independent
+    /// ViewModel for every additional window opened via File → New Window (`⌘N`).
+    func makeWindowViewModel(autoLoadModel: Bool) -> ChatViewModel {
+        if !primaryClaimed {
+            primaryClaimed = true
+            openWindows[primaryViewModel.windowID] = WeakWindowBox(primaryViewModel)
+            return primaryViewModel
+        }
+        let vm = ChatViewModel(
+            externalAPIs: externalAPIs,
+            mcpStore: mcpStore,
+            autoLoadModel: autoLoadModel,
+            isSecondaryWindow: true
+        )
+        openWindows[vm.windowID] = WeakWindowBox(vm)
+        return vm
+    }
+
+    func markFocused(_ vm: ChatViewModel) {
+        openWindows[vm.windowID] = WeakWindowBox(vm)
+        if focusedViewModel?.windowID != vm.windowID {
+            focusedViewModel = vm
+        }
+    }
+
+    func unregister(_ vm: ChatViewModel) {
+        openWindows.removeValue(forKey: vm.windowID)
+        if vm.windowID == primaryViewModel.windowID {
+            primaryClaimed = false
+        }
+        if focusedViewModel?.windowID == vm.windowID {
+            focusedViewModel = openWindows.values.compactMap(\.vm).first ?? primaryViewModel
+        }
+    }
+
+    func shutdownAllForTermination() {
+        for box in openWindows.values {
+            box.vm?.persistCurrentSession()
+            box.vm?.saveWorkspaceState()
+            box.vm?.stopBuiltInMCPServer()
+            box.vm?.voice.shutdown()
+            box.vm?.stopGenerating()
+            box.vm?.stopSubchatGenerating()
+        }
+        SharedLocalMetalPool.shared.shutdownAll()
+    }
+}
+
+/// Observes when its host `NSWindow` becomes key so Menu Bar commands target the focused window.
+private struct WindowKeyObserver: NSViewRepresentable {
+    var onBecomeKey: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onBecomeKey: onBecomeKey)
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async { [weak view] in
+            if let win = view?.window {
+                context.coordinator.attach(to: win)
+            }
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.onBecomeKey = onBecomeKey
+        if let win = nsView.window {
+            context.coordinator.attach(to: win)
+        }
+    }
+
+    final class Coordinator: NSObject {
+        var onBecomeKey: () -> Void
+        private weak var observedWindow: NSWindow?
+        private var observer: NSObjectProtocol?
+
+        init(onBecomeKey: @escaping () -> Void) {
+            self.onBecomeKey = onBecomeKey
+        }
+
+        func attach(to window: NSWindow) {
+            guard observedWindow !== window else { return }
+            if let obs = observer {
+                NotificationCenter.default.removeObserver(obs)
+            }
+            observedWindow = window
+            observer = NotificationCenter.default.addObserver(
+                forName: NSWindow.didBecomeKeyNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                self?.onBecomeKey()
+            }
+            if window.isKeyWindow {
+                onBecomeKey()
+            }
+        }
+
+        deinit {
+            if let obs = observer {
+                NotificationCenter.default.removeObserver(obs)
+            }
+        }
+    }
+}
+
+/// Hosts one completely independent Local AI chat/media window.
+private struct ChatWindowHostView: View {
+    @ObservedObject var registry: AppWindowRegistry
+    @StateObject private var viewModel: ChatViewModel
+
+    init(registry: AppWindowRegistry, autoLoadModel: Bool) {
+        self.registry = registry
+        _viewModel = StateObject(wrappedValue: registry.makeWindowViewModel(autoLoadModel: autoLoadModel))
+    }
+
+    var body: some View {
+        ContentView(
+            viewModel: viewModel,
+            voice: viewModel.voice,
+            externalAPIs: viewModel.externalAPIs,
+            mcpStore: viewModel.mcpStore
+        )
+        .frame(minWidth: 760, minHeight: 480)
+        .preferredColorScheme(viewModel.appearance.colorScheme)
+        .background(
+            WindowKeyObserver {
+                registry.markFocused(viewModel)
+            }
+        )
+        .onAppear {
+            viewModel.applyAppearance()
+            registry.markFocused(viewModel)
+        }
+        .onDisappear {
+            if viewModel.isSecondaryWindow {
+                viewModel.shutdownWindow()
+            } else {
+                viewModel.persistCurrentSession()
+                viewModel.saveWorkspaceState()
+            }
+            registry.unregister(viewModel)
+        }
+    }
+}
+
 @main
 struct LocalAIGUIApp: App {
     @NSApplicationDelegateAdaptor(LocalAIAppDelegate.self) private var appDelegate
     @Environment(\.openWindow) private var openWindow
-    @StateObject private var viewModel: ChatViewModel
+    @StateObject private var registry: AppWindowRegistry
+    private let autoLoadModel: Bool
 
     init() {
         let isScreenshotMode = CommandLine.arguments.contains("--render-screenshots")
-        _viewModel = StateObject(wrappedValue: ChatViewModel(autoLoadModel: !isScreenshotMode))
+        self.autoLoadModel = !isScreenshotMode
+        let reg = AppWindowRegistry(autoLoadModel: !isScreenshotMode)
+        _registry = StateObject(wrappedValue: reg)
 
         DispatchQueue.main.async {
             if let icon = NSImage(named: "AppIcon") {
@@ -40,23 +230,18 @@ struct LocalAIGUIApp: App {
         }
     }
 
+    private var activeVM: ChatViewModel {
+        registry.activeViewModel
+    }
+
     var body: some Scene {
-        WindowGroup("Local AI") {
-            ContentView(
-                viewModel: viewModel,
-                voice: viewModel.voice,
-                externalAPIs: viewModel.externalAPIs,
-                mcpStore: viewModel.mcpStore
-            )
-                .frame(minWidth: 760, minHeight: 480)
-                .preferredColorScheme(viewModel.appearance.colorScheme)
+        WindowGroup("Local AI", id: "chat-window") {
+            ChatWindowHostView(registry: registry, autoLoadModel: autoLoadModel)
                 .onAppear {
-                    let vm = viewModel
-                    vm.applyAppearance()
+                    let reg = registry
                     appDelegate.onWillTerminate = {
                         MainActor.assumeIsolated {
-                            vm.persistCurrentSession()
-                            vm.shutdownForTermination()
+                            reg.shutdownAllForTermination()
                         }
                     }
                 }
@@ -84,84 +269,92 @@ struct LocalAIGUIApp: App {
 
             CommandGroup(replacing: .appSettings) {
                 Button("Settings & Model Downloads…") {
-                    viewModel.refreshModels()
-                    viewModel.showSettingsSheet = true
+                    activeVM.refreshModels()
+                    activeVM.showSettingsSheet = true
                 }
                 .keyboardShortcut(",", modifiers: .command)
             }
 
-            // File Menu: New Chat, Import, Export, Settings
-            CommandGroup(after: .newItem) {
+            // File Menu: New Window (⌘N), New Chat (⌘K), Import, Export, Settings
+            CommandGroup(replacing: .newItem) {
+                Button("New Window") {
+                    openWindow(id: "chat-window")
+                }
+                .keyboardShortcut("n", modifiers: .command)
+
                 Button("New Conversation") {
-                    viewModel.clearConversation()
+                    activeVM.clearConversation()
                 }
                 .keyboardShortcut("k", modifiers: .command)
 
                 Button("New Conversation Folder…") {
-                    viewModel.showSidebar = true
-                    viewModel.showNewFolderSheet = true
+                    activeVM.showSidebar = true
+                    activeVM.showNewFolderSheet = true
                 }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
 
                 Divider()
 
                 Button("Attach Files…") {
-                    viewModel.attachFilesPanel()
+                    activeVM.attachFilesPanel()
                 }
                 .keyboardShortcut("u", modifiers: .command)
 
                 Divider()
 
                 Button("Import Conversation…") {
-                    viewModel.importConversationPanel()
+                    activeVM.importConversationPanel()
                 }
                 .keyboardShortcut("i", modifiers: .command)
 
                 Button("Export Conversation…") {
-                    viewModel.exportConversationPanel()
+                    activeVM.exportConversationPanel()
                 }
                 .keyboardShortcut("e", modifiers: .command)
-                .disabled(viewModel.messages.isEmpty)
+                .disabled(activeVM.messages.isEmpty)
 
                 Divider()
 
                 Button("Open GGUF Model…") {
-                    viewModel.pickModelFile()
+                    activeVM.pickModelFile()
                 }
                 .keyboardShortcut("o", modifiers: .command)
 
                 Button("Settings & Models…") {
-                    viewModel.refreshModels()
-                    viewModel.showSettingsSheet = true
+                    activeVM.refreshModels()
+                    activeVM.showSettingsSheet = true
                 }
             }
 
             // View Menu: Toggle Conversations Sidebar & Appearance (Light / Dark / System)
             CommandGroup(after: .sidebar) {
-                Button(viewModel.showSidebar ? "Hide Conversations Sidebar" : "Show Conversations Sidebar") {
+                Button(activeVM.showSidebar ? "Hide Conversations Sidebar" : "Show Conversations Sidebar") {
                     withAnimation(.easeInOut(duration: 0.16)) {
-                        viewModel.showSidebar.toggle()
+                        activeVM.showSidebar.toggle()
                     }
                 }
                 .keyboardShortcut("\\", modifiers: .command)
 
-                Button(viewModel.showInspector ? "Hide Model Controls Panel" : "Show Model Controls Panel") {
+                Button(activeVM.showInspector ? "Hide Model Controls Panel" : "Show Model Controls Panel") {
                     withAnimation(.easeInOut(duration: 0.16)) {
-                        viewModel.showInspector.toggle()
+                        activeVM.showInspector.toggle()
                     }
                 }
                 .keyboardShortcut("\\", modifiers: [.command, .option])
 
                 Divider()
 
-                Picker("Appearance", selection: $viewModel.appearance) {
+                Picker("Appearance", selection: Binding(
+                    get: { activeVM.appearance },
+                    set: { activeVM.appearance = $0 }
+                )) {
                     ForEach(AppAppearance.allCases) { mode in
                         Label(mode.label, systemImage: mode.icon).tag(mode)
                     }
                 }
 
                 Button("Toggle Light / Dark Mode") {
-                    viewModel.toggleLightDarkAppearance()
+                    activeVM.toggleLightDarkAppearance()
                 }
                 .keyboardShortcut("d", modifiers: [.command, .shift])
             }
@@ -169,9 +362,9 @@ struct LocalAIGUIApp: App {
             // Tools Menu: History, Memory, Toggles, Approvals
             CommandMenu("Tools") {
                 Button("History…") {
-                    viewModel.persistCurrentSession()
-                    viewModel.refreshHistory()
-                    viewModel.showHistorySheet = true
+                    activeVM.persistCurrentSession()
+                    activeVM.refreshHistory()
+                    activeVM.showHistorySheet = true
                 }
                 .keyboardShortcut("y", modifiers: .command)
 
@@ -192,62 +385,71 @@ struct LocalAIGUIApp: App {
                 Divider()
 
                 Button("Memory Files (.md)…") {
-                    viewModel.refreshMemoryFiles()
-                    viewModel.showMemorySheet = true
+                    activeVM.refreshMemoryFiles()
+                    activeVM.showMemorySheet = true
                 }
                 .keyboardShortcut("m", modifiers: .command)
 
                 Button("Open Memory Folder in Finder") {
-                    viewModel.openMemoryFolderInFinder()
+                    activeVM.openMemoryFolderInFinder()
                 }
 
                 Divider()
 
-                Toggle("Enable Local Tool-Calling", isOn: $viewModel.enableTools)
-                Toggle("Enable Thinking / Reasoning Mode", isOn: $viewModel.enableThinking)
-                Toggle("Auto-Approve Markdown Memory Saves", isOn: $viewModel.autoApproveMemory)
+                Toggle("Enable Local Tool-Calling", isOn: Binding(
+                    get: { activeVM.enableTools },
+                    set: { activeVM.enableTools = $0 }
+                ))
+                Toggle("Enable Thinking / Reasoning Mode", isOn: Binding(
+                    get: { activeVM.enableThinking },
+                    set: { activeVM.enableThinking = $0 }
+                ))
+                Toggle("Auto-Approve Markdown Memory Saves", isOn: Binding(
+                    get: { activeVM.autoApproveMemory },
+                    set: { activeVM.autoApproveMemory = $0 }
+                ))
 
                 Divider()
 
                 Toggle("Spoken Responses (Text-to-Speech)", isOn: Binding(
-                    get: { viewModel.voice.spokenResponsesEnabled },
-                    set: { viewModel.voice.spokenResponsesEnabled = $0 }
+                    get: { activeVM.voice.spokenResponsesEnabled },
+                    set: { activeVM.voice.spokenResponsesEnabled = $0 }
                 ))
                 Toggle("Voice Input (Microphone)", isOn: Binding(
-                    get: { viewModel.voice.microphoneEnabled },
-                    set: { viewModel.voice.microphoneEnabled = $0 }
+                    get: { activeVM.voice.microphoneEnabled },
+                    set: { activeVM.voice.microphoneEnabled = $0 }
                 ))
 
                 Button("Toggle Microphone Listening") {
-                    viewModel.voice.toggleListening(existingDraft: viewModel.inputText)
+                    activeVM.voice.toggleListening(existingDraft: activeVM.inputText)
                 }
                 .keyboardShortcut("l", modifiers: .command)
-                .disabled(!viewModel.voice.microphoneEnabled || viewModel.isLoadingModel)
+                .disabled(!activeVM.voice.microphoneEnabled || activeVM.isLoadingModel)
 
                 Button("Stop Speaking") {
-                    viewModel.voice.stopSpeaking()
+                    activeVM.voice.stopSpeaking()
                 }
-                .disabled(!viewModel.voice.isSpeaking)
+                .disabled(!activeVM.voice.isSpeaking)
 
                 Divider()
 
                 Button("Reset Session Tool Approvals") {
-                    viewModel.resetSessionToolApprovals()
+                    activeVM.resetSessionToolApprovals()
                 }
 
                 Divider()
 
                 Button("Stop Generating") {
-                    viewModel.stopGenerating()
+                    activeVM.stopGenerating()
                 }
                 .keyboardShortcut(".", modifiers: .command)
-                .disabled(!viewModel.isGenerating)
+                .disabled(!activeVM.isGenerating)
             }
 
             // Help Menu: Native Help Guide + GitHub Wiki
             CommandGroup(replacing: .help) {
                 Button("Local AI Help") {
-                    viewModel.showHelpSheet = true
+                    activeVM.showHelpSheet = true
                 }
                 .keyboardShortcut("?", modifiers: .command)
 
@@ -258,20 +460,20 @@ struct LocalAIGUIApp: App {
                 }
 
                 Button("Open LocalAI Memory Folder") {
-                    viewModel.openMemoryFolderInFinder()
+                    activeVM.openMemoryFolderInFinder()
                 }
             }
         }
 
         Window("LLM Trainer — Swift .gguf Studio", id: "llm-trainer") {
-            LLMTrainerWindowView(chatViewModel: viewModel)
-                .preferredColorScheme(viewModel.appearance.colorScheme)
+            LLMTrainerWindowView(chatViewModel: registry.primaryViewModel)
+                .preferredColorScheme(registry.primaryViewModel.appearance.colorScheme)
         }
         .defaultSize(width: 920, height: 640)
 
         Window("Media Manager", id: "media-manager") {
-            MediaManagerWindowView(media: viewModel.mediaManager)
-                .preferredColorScheme(viewModel.appearance.colorScheme)
+            MediaManagerWindowView(media: registry.sharedMediaManager)
+                .preferredColorScheme(registry.primaryViewModel.appearance.colorScheme)
         }
         .defaultSize(width: 960, height: 640)
     }
