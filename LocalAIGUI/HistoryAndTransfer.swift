@@ -16,9 +16,10 @@ struct PersistedChatMessage: Codable, Identifiable, Equatable {
     var toolName: String? = nil
     var modelLabel: String? = nil
     var contextContent: String? = nil
+    var subMessages: [PersistedChatMessage] = []
 
     enum CodingKeys: String, CodingKey {
-        case id, role, content, thinking, stats, toolName, modelLabel, contextContent
+        case id, role, content, thinking, stats, toolName, modelLabel, contextContent, subMessages
     }
 
     init(
@@ -29,7 +30,8 @@ struct PersistedChatMessage: Codable, Identifiable, Equatable {
         stats: String = "",
         toolName: String? = nil,
         modelLabel: String? = nil,
-        contextContent: String? = nil
+        contextContent: String? = nil,
+        subMessages: [PersistedChatMessage] = []
     ) {
         self.id = id
         self.role = role
@@ -39,6 +41,7 @@ struct PersistedChatMessage: Codable, Identifiable, Equatable {
         self.toolName = toolName
         self.modelLabel = modelLabel
         self.contextContent = contextContent
+        self.subMessages = subMessages
     }
 
     init(from decoder: Decoder) throws {
@@ -51,6 +54,7 @@ struct PersistedChatMessage: Codable, Identifiable, Equatable {
         toolName = try c.decodeIfPresent(String.self, forKey: .toolName)
         modelLabel = try c.decodeIfPresent(String.self, forKey: .modelLabel)
         contextContent = try c.decodeIfPresent(String.self, forKey: .contextContent)
+        subMessages = try c.decodeIfPresent([PersistedChatMessage].self, forKey: .subMessages) ?? []
     }
 }
 
@@ -120,6 +124,52 @@ enum CrossModelContextBuilder {
         }
         flushPendingToolsAsAssistant()
         return out
+    }
+
+    /// Builds a full-context message array for a sub-conversation anchored on a specific response
+    /// inside the main conversation, preserving the entire main conversation plus the sub-thread turns.
+    static func buildSubConversationAPIMessages(
+        systemMessage: [String: Any],
+        mainMessages: [PersistedChatMessage],
+        parentResponseText: String,
+        subMessages: [PersistedChatMessage]
+    ) -> [[String: Any]] {
+        let clippedParent = parentResponseText.count > 1600
+            ? String(parentResponseText.prefix(1600)) + "…"
+            : parentResponseText
+        let baseSys = (systemMessage["content"] as? String) ?? ""
+        let focusedSystem: [String: Any] = [
+            "role": "system",
+            "content": """
+            \(baseSys)
+
+            ## Focused Sub-Conversation Thread
+            The user double-clicked a specific response from the main conversation to open a focused sub-conversation within the context of the whole chat.
+            Use the entire main conversation history for full context, and focus your answers on exploring, clarifying, or building on this anchored response:
+            \"\"\"
+            \(clippedParent)
+            \"\"\"
+            """
+        ]
+
+        var combined = buildAPIMessages(systemMessage: focusedSystem, messages: mainMessages)
+        let subBuilt = buildAPIMessages(systemMessage: focusedSystem, messages: subMessages).dropFirst()
+
+        for turn in subBuilt {
+            guard let role = turn["role"] as? String,
+                  let text = turn["content"] as? String,
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                continue
+            }
+            if let last = combined.last,
+               (last["role"] as? String) == role,
+               let prev = last["content"] as? String {
+                combined[combined.count - 1]["content"] = prev + "\n\n" + text
+            } else {
+                combined.append(["role": role, "content": text])
+            }
+        }
+        return combined
     }
 }
 
