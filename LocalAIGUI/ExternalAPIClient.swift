@@ -76,6 +76,7 @@ enum ExternalAPIProvider: String, CaseIterable, Identifiable, Codable, Hashable 
 enum ModelSelection: Hashable {
     case local(URL)
     case external(ExternalAPIProvider)
+    case mcp(UUID)
 
     var displayLabel: String {
         switch self {
@@ -83,6 +84,8 @@ enum ModelSelection: Hashable {
             return url.lastPathComponent
         case .external(let provider):
             return "\(provider.displayName) (API)"
+        case .mcp:
+            return "MCP Server"
         }
     }
 }

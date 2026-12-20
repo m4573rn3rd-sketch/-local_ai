@@ -520,4 +520,87 @@ final class MemoryStoreTests: XCTestCase {
         XCTAssertEqual(afterReset.grandTotalTokens, 0)
         XCTAssertTrue(afterReset.cloudByProvider.isEmpty)
     }
+
+    @MainActor
+    func testMCPSettingsStoreAndEndpointNormalization() throws {
+        let storeURL = tempDir.appendingPathComponent("mcp_servers.json")
+        let store = MCPSettingsStore(storageURL: storeURL)
+        let added = store.addServer(name: "Parvus Pi", url: "http://192.168.1.205:8090/mcp", modelName: "qwen2.5:0.5b")
+
+        let attrs = try FileManager.default.attributesOfItem(atPath: storeURL.path)
+        XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+
+        let reloaded = MCPSettingsStore(storageURL: storeURL)
+        XCTAssertEqual(reloaded.servers.count, 1)
+        XCTAssertEqual(reloaded.server(for: added.id)?.name, "Parvus Pi")
+        XCTAssertEqual(reloaded.server(for: added.id)?.modelName, "qwen2.5:0.5b")
+
+        let ep1 = try XCTUnwrap(MCPClient.normalizeEndpoints(from: "http://192.168.1.205:8090/mcp"))
+        XCTAssertEqual(ep1.mcpURL.absoluteString, "http://192.168.1.205:8090/mcp")
+        XCTAssertEqual(ep1.baseURL.absoluteString, "http://192.168.1.205:8090")
+
+        let ep2 = try XCTUnwrap(MCPClient.normalizeEndpoints(from: "http://192.168.1.205:8090"))
+        XCTAssertEqual(ep2.mcpURL.absoluteString, "http://192.168.1.205:8090/mcp")
+        XCTAssertEqual(ep2.baseURL.absoluteString, "http://192.168.1.205:8090")
+
+        let rpc = MCPClient.buildJSONRPCRequest(id: 7, method: "tools/list")
+        XCTAssertEqual(rpc["jsonrpc"] as? String, "2.0")
+        XCTAssertEqual(rpc["method"] as? String, "tools/list")
+
+        reloaded.deleteServer(id: added.id)
+        XCTAssertTrue(reloaded.servers.isEmpty)
+    }
+
+    func testSwiftGGUFTrainerTrainsExportsAndLoadsInLlamaCpp() async throws {
+        var cfg = GGUFTrainingConfig()
+        cfg.modelName = "unit-test-swift-llama"
+        cfg.preset = .micro
+        cfg.contextLength = 128
+        cfg.seqLen = 32
+        cfg.steps = 4
+        cfg.learningRate = 0.01
+        cfg.outputDirectory = tempDir
+
+        let dataset = """
+        User: Hello!
+        Assistant: Hello from my custom Swift trained GGUF model!
+        User: Hello!
+        Assistant: Hello from my custom Swift trained GGUF model!
+        """
+
+        var losses: [Float] = []
+        let result = try await GGUFTrainerViewModel.runTraining(
+            datasetText: dataset,
+            config: cfg,
+            samplePrompt: "User: Hello!",
+            onProgress: { pt, _ in
+                losses.append(pt.loss)
+            }
+        )
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: result.outputURL.path))
+        XCTAssertGreaterThan(result.fileSizeBytes, 100_000)
+        XCTAssertEqual(result.stepsCompleted, 4)
+        // Loss should drop noticeably over AdamW steps on a repeating corpus
+        XCTAssertLessThan(result.finalLoss, losses.first ?? 99.0)
+
+        // Verify weights can be reloaded for continued training
+        let reloadModel = SwiftLlamaModel(preset: .micro, contextLength: 128)
+        XCTAssertTrue(reloadModel.loadWeightsIfCompatible(from: result.outputURL))
+
+        // Verify llama.cpp (NativeLlamaActor) can actually load and run our Swift-exported .gguf on Metal!
+        let actor = try NativeLlamaActor(modelPath: result.outputURL, ctxSize: 128, gpuLayers: 99, verbose: false)
+        defer { actor.releaseResourcesSync() }
+        let desc = await actor.modelDescription()
+        XCTAssertFalse(desc.isEmpty)
+        let gen = try await actor.generate(
+            messages: [["role": "user", "content": "Hello"]],
+            tools: nil,
+            temperature: 0.0,
+            maxTokens: 12,
+            enableThinking: false,
+            callbacks: StreamCallbacks()
+        )
+        XCTAssertFalse(gen.interrupted)
+    }
 }

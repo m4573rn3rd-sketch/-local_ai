@@ -6,6 +6,7 @@ struct ContentView: View {
     @ObservedObject var viewModel: ChatViewModel
     @ObservedObject var voice: VoiceController
     @ObservedObject var externalAPIs: ExternalAPISettingsStore
+    @ObservedObject var mcpStore: MCPSettingsStore
     @State private var isDroppingFiles: Bool = false
 
     var body: some View {
@@ -56,7 +57,8 @@ struct ContentView: View {
                 ModelInspectorView(
                     viewModel: viewModel,
                     voice: voice,
-                    externalAPIs: externalAPIs
+                    externalAPIs: externalAPIs,
+                    mcpStore: mcpStore
                 )
                 .frame(minWidth: 245, idealWidth: 280, maxWidth: 360)
             }
@@ -129,18 +131,58 @@ struct ContentView: View {
                         }
                     }
 
+                    Section("External MCP Servers") {
+                        if mcpStore.servers.isEmpty {
+                            Button("Add External MCP Server…") {
+                                viewModel.showSettingsSheet = true
+                            }
+                        } else {
+                            ForEach(mcpStore.servers) { srv in
+                                let status = mcpStore.statuses[srv.id]
+                                let models: [String] = {
+                                    var list = status?.discoveredModels ?? []
+                                    if !srv.modelName.isEmpty && !list.contains(srv.modelName) {
+                                        list.insert(srv.modelName, at: 0)
+                                    }
+                                    if list.isEmpty { list = ["default"] }
+                                    return list
+                                }()
+                                Menu {
+                                    ForEach(models, id: \.self) { m in
+                                        Button {
+                                            viewModel.selectMCPModel(serverID: srv.id, model: m)
+                                        } label: {
+                                            HStack {
+                                                Text(m)
+                                                if viewModel.activeSelection == .mcp(srv.id) && (srv.modelName == m || (srv.modelName.isEmpty && m == "default")) {
+                                                    Image(systemName: "checkmark")
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Divider()
+                                    Button("Configure MCP Servers…") {
+                                        viewModel.showSettingsSheet = true
+                                    }
+                                } label: {
+                                    Text(srv.name)
+                                }
+                            }
+                        }
+                    }
+
                     Divider()
 
                     Button("Open Local .gguf File…") {
                         viewModel.pickModelFile()
                     }
-                    Button("Settings & Download Models…") {
+                    Button("Settings, MCP & Download Models…") {
                         viewModel.refreshModels()
                         viewModel.showSettingsSheet = true
                     }
                 } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: viewModel.isUsingExternalAPI ? "cloud" : "cpu")
+                        Image(systemName: viewModel.isUsingMCPServer ? "server.rack" : (viewModel.isUsingExternalAPI ? "cloud" : "cpu"))
                         Text(viewModel.activeModelDisplayName)
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -218,7 +260,8 @@ struct ContentView: View {
                 viewModel: viewModel,
                 downloader: viewModel.downloader,
                 voice: voice,
-                externalAPIs: externalAPIs
+                externalAPIs: externalAPIs,
+                mcpStore: mcpStore
             )
         }
         .sheet(isPresented: $viewModel.showHistorySheet) {
@@ -264,7 +307,7 @@ struct ContentView: View {
                 .controlSize(.mini)
                 .help("Stop spoken response")
             }
-            Text("\(viewModel.isUsingExternalAPI ? "Cloud API" : "In-process Metal") • Local \(TokenUsageLedger.formatCount(viewModel.tokenUsage.local.totalTokens)) tok • Cloud \(TokenUsageLedger.formatCount(viewModel.tokenUsage.cloudTotal.totalTokens)) tok • Memory \(viewModel.memoryFiles.count) .md\(voice.spokenResponsesEnabled ? " • Speech On" : "")\(voice.microphoneEnabled ? " • Mic On" : "")")
+            Text("\(viewModel.isUsingMCPServer ? "External MCP" : (viewModel.isUsingExternalAPI ? "Cloud API" : "In-process Metal")) • Local \(TokenUsageLedger.formatCount(viewModel.tokenUsage.local.totalTokens)) tok • Cloud \(TokenUsageLedger.formatCount(viewModel.tokenUsage.cloudTotal.totalTokens)) tok • Memory \(viewModel.memoryFiles.count) .md\(voice.spokenResponsesEnabled ? " • Speech On" : "")\(voice.microphoneEnabled ? " • Mic On" : "")")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
         }
@@ -893,11 +936,17 @@ struct SettingsSheetView: View {
     @ObservedObject var downloader: ModelDownloadManager
     @ObservedObject var voice: VoiceController
     @ObservedObject var externalAPIs: ExternalAPISettingsStore
+    @ObservedObject var mcpStore: MCPSettingsStore
     @Environment(\.dismiss) private var dismiss
 
     @State private var customURLText: String = ""
     @State private var statusMessage: String = ""
     @State private var apiStatusMessage: String = ""
+    @State private var newMCPName: String = ""
+    @State private var newMCPURL: String = ""
+    @State private var newMCPModel: String = ""
+    @State private var newMCPKey: String = ""
+    @State private var mcpStatusMessage: String = ""
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1117,7 +1166,149 @@ struct SettingsSheetView: View {
                         .padding(6)
                     }
 
-                    // 4. Curated Model Catalog Downloader
+                    // 4. External MCP Servers
+                    GroupBox("External MCP Servers (Model Context Protocol)") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Connect to an external MCP server (for example a Raspberry Pi or LAN server like http://192.168.1.205:8090/mcp) to chat with the model it serves and inspect its MCP tools.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+
+                            if !mcpStatusMessage.isEmpty {
+                                Label(mcpStatusMessage, systemImage: "info.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.blue)
+                            }
+
+                            ForEach(mcpStore.servers) { srv in
+                                let st = mcpStore.statuses[srv.id]
+                                let isActive = viewModel.activeSelection == .mcp(srv.id)
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "server.rack")
+                                            .foregroundStyle(isActive ? Color.accentColor : .secondary)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            HStack(spacing: 6) {
+                                                Text(srv.name)
+                                                    .font(.subheadline.weight(.semibold))
+                                                if let st {
+                                                    Text(st.isOnline ? "Online • \(st.discoveredTools.count) tools" : "Offline")
+                                                        .font(.caption2.weight(.medium))
+                                                        .foregroundStyle(st.isOnline ? .green : .red)
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 1)
+                                                        .background((st.isOnline ? Color.green : Color.red).opacity(0.15))
+                                                        .clipShape(Capsule())
+                                                }
+                                                if isActive {
+                                                    Text("Active")
+                                                        .font(.caption2.weight(.semibold))
+                                                        .foregroundStyle(.blue)
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 1)
+                                                        .background(Color.blue.opacity(0.15))
+                                                        .clipShape(Capsule())
+                                                }
+                                            }
+                                            Text("\(srv.url) • Model: \(srv.modelName.isEmpty ? "auto" : srv.modelName)")
+                                                .font(.caption.monospaced())
+                                                .foregroundStyle(.secondary)
+                                            if let err = st?.errorMessage {
+                                                Text(err)
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.red)
+                                            }
+                                        }
+                                        Spacer()
+                                        Button {
+                                            Task {
+                                                let res = await mcpStore.testConnection(for: srv.id)
+                                                mcpStatusMessage = res.isOnline
+                                                    ? "\(res.serverInfo): \(res.discoveredModels.joined(separator: ", ")) (\(res.discoveredTools.count) MCP tools)"
+                                                    : "Connection failed: \(res.errorMessage ?? "Unknown error")"
+                                            }
+                                        } label: {
+                                            if mcpStore.testingServerID == srv.id {
+                                                ProgressView().controlSize(.mini)
+                                            } else {
+                                                Text("Test")
+                                            }
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+
+                                        Button("Use") {
+                                            viewModel.selectMCPModel(serverID: srv.id)
+                                            mcpStatusMessage = "Switched to MCP server \(srv.name)."
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .controlSize(.small)
+                                        .disabled(isActive)
+
+                                        Button(role: .destructive) {
+                                            if isActive { viewModel.unloadLocalModel() }
+                                            mcpStore.deleteServer(id: srv.id)
+                                            mcpStatusMessage = "Removed \(srv.name)."
+                                        } label: {
+                                            Image(systemName: "trash")
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                    }
+                                }
+                                .padding(10)
+                                .background(Color(nsColor: .controlBackgroundColor))
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                            }
+
+                            Divider().padding(.vertical, 2)
+
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Add External MCP Server")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                HStack(spacing: 8) {
+                                    TextField("Name (e.g. Parvus Pi MCP)", text: $newMCPName)
+                                        .textFieldStyle(.roundedBorder)
+                                        .frame(width: 170)
+                                    TextField("http://192.168.1.205:8090/mcp", text: $newMCPURL)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.caption.monospaced())
+                                }
+                                HStack(spacing: 8) {
+                                    TextField("Model (optional, e.g. qwen2.5:0.5b)", text: $newMCPModel)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.caption.monospaced())
+                                    SecureField("Bearer API Key (optional)", text: $newMCPKey)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.caption.monospaced())
+                                    Button("Add & Test") {
+                                        let created = mcpStore.addServer(
+                                            name: newMCPName,
+                                            url: newMCPURL,
+                                            apiKey: newMCPKey,
+                                            modelName: newMCPModel
+                                        )
+                                        newMCPName = ""
+                                        newMCPURL = ""
+                                        newMCPModel = ""
+                                        newMCPKey = ""
+                                        Task {
+                                            let res = await mcpStore.testConnection(for: created.id)
+                                            mcpStatusMessage = res.isOnline
+                                                ? "Connected to \(res.serverInfo)!"
+                                                : "Added \(created.name) (offline: \(res.errorMessage ?? "check URL"))"
+                                        }
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                    .disabled(newMCPURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                }
+                            }
+                        }
+                        .padding(6)
+                    }
+
+                    // 5. Curated Model Catalog Downloader
                     GroupBox("Download GGUF Models (Saved to ~/Downloads/source/llm_modles)") {
                         VStack(alignment: .leading, spacing: 10) {
                             if let err = downloader.lastError {
@@ -1706,8 +1897,19 @@ struct HelpSheetView: View {
                         .padding(6)
                     }
 
+                    GroupBox("External MCP Servers & Swift .gguf Trainer (⇧⌘T)") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("• Add external MCP (Model Context Protocol) servers in Settings (⌘,) → External MCP Servers, then pick them from the top Model dropdown to chat directly with the model they serve and run remote MCP tools.")
+                            Text("• Open Tools → LLM → Train… (⇧⌘T) to launch the 100% native Swift .gguf Studio window, train your own Llama-architecture .gguf from text, .jsonl, Memory, or Chat History, and load it directly on Apple Silicon Metal.")
+                        }
+                        .font(.callout)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(6)
+                    }
+
                     GroupBox("Keyboard Shortcuts") {
                         Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 6) {
+                            ShortcutRow(keys: "⇧ ⌘ T", desc: "Open Swift .gguf Trainer Window (Tools → LLM → Train)")
                             ShortcutRow(keys: "⌘ \\", desc: "Show / Hide Conversations & Folders Sidebar")
                             ShortcutRow(keys: "⌥ ⌘ \\", desc: "Show / Hide Right Model Controls Panel")
                             ShortcutRow(keys: "⌘ U", desc: "Attach Files (Text, Code, PDF, Images)")
@@ -2340,9 +2542,11 @@ struct ModelInspectorView: View {
     @ObservedObject var viewModel: ChatViewModel
     @ObservedObject var voice: VoiceController
     @ObservedObject var externalAPIs: ExternalAPISettingsStore
+    @ObservedObject var mcpStore: MCPSettingsStore
 
     @State private var customCloudModelInput: String = ""
     @State private var tokenUsageScope: Int = 0   // 0 = All-Time, 1 = Session
+    @State private var lastMCPToolOutput: String = ""
 
     var body: some View {
         VStack(spacing: 0) {
@@ -2473,6 +2677,99 @@ struct ModelInspectorView: View {
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
                     }
+                } else if let mcp = viewModel.activeMCPServer {
+                    let st = mcpStore.statuses[mcp.id]
+                    let currentModel = mcp.modelName.isEmpty ? (st?.discoveredModels.first ?? "default") : mcp.modelName
+
+                    HStack {
+                        Label(mcp.name, systemImage: "server.rack")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Text(st?.isOnline == true ? "MCP Online" : "Checking")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(st?.isOnline == true ? .green : .orange)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background((st?.isOnline == true ? Color.green : Color.orange).opacity(0.15))
+                            .clipShape(Capsule())
+                    }
+
+                    Text(mcp.url)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+
+                    let choices: [String] = {
+                        var arr = st?.discoveredModels ?? []
+                        if !currentModel.isEmpty && !arr.contains(currentModel) { arr.insert(currentModel, at: 0) }
+                        if arr.isEmpty { arr = ["default"] }
+                        return arr
+                    }()
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Served Model")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Picker("MCP Model", selection: Binding(
+                            get: { currentModel },
+                            set: { newM in
+                                viewModel.selectMCPModel(serverID: mcp.id, model: newM)
+                            }
+                        )) {
+                            ForEach(choices, id: \.self) { m in
+                                Text(m).tag(m)
+                            }
+                        }
+                        .labelsHidden()
+                    }
+
+                    HStack(spacing: 6) {
+                        Button("Refresh Server") {
+                            Task {
+                                _ = await mcpStore.testConnection(for: mcp.id)
+                                viewModel.refreshMCPStatus()
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+
+                    if let tools = st?.discoveredTools, !tools.isEmpty {
+                        Divider()
+                        Text("Remote MCP Tools (\(tools.count))")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        ForEach(tools) { tool in
+                            HStack(spacing: 6) {
+                                Text(tool.name)
+                                    .font(.caption2.monospaced())
+                                    .lineLimit(1)
+                                Spacer()
+                                Button("Run") {
+                                    Task {
+                                        do {
+                                            let out = try await MCPClient.callTool(server: mcp, name: tool.name, arguments: [:])
+                                            lastMCPToolOutput = "\(tool.name):\n\(out)"
+                                        } catch {
+                                            lastMCPToolOutput = "Error: \(error.localizedDescription)"
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+                        }
+                        if !lastMCPToolOutput.isEmpty {
+                            Text(lastMCPToolOutput)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                                .padding(6)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color(nsColor: .controlBackgroundColor))
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                        }
+                    }
                 } else if case .local(let url) = viewModel.activeSelection {
                     HStack {
                         Label("Local Metal GPU", systemImage: "cpu.fill")
@@ -2546,7 +2843,11 @@ struct ModelInspectorView: View {
                 .foregroundStyle(.secondary)
 
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 105), spacing: 6)], alignment: .leading, spacing: 6) {
-                CapabilityBadge(label: isCloud ? "Cloud Streaming" : "Metal GPU", icon: isCloud ? "cloud" : "bolt.fill", tint: .blue)
+                CapabilityBadge(
+                    label: viewModel.isUsingMCPServer ? "External MCP" : (isCloud ? "Cloud Streaming" : "Metal GPU"),
+                    icon: viewModel.isUsingMCPServer ? "server.rack" : (isCloud ? "cloud" : "bolt.fill"),
+                    tint: .blue
+                )
                 CapabilityBadge(label: "Text & PDF Files", icon: "doc.text", tint: .teal)
                 if supportsVision {
                     CapabilityBadge(label: "Image Vision", icon: "photo", tint: .purple)
@@ -2602,7 +2903,7 @@ struct ModelInspectorView: View {
                     counters: ledger.cloudTotal
                 )
 
-                // Per-provider Cloud breakdown
+                // Per-provider Cloud & MCP breakdown
                 ForEach(ExternalAPIProvider.allCases) { provider in
                     if let c = ledger.cloudByProvider[provider.rawValue], c.totalTokens > 0 {
                         HStack(spacing: 6) {
@@ -2620,6 +2921,21 @@ struct ModelInspectorView: View {
                         .padding(.leading, 8)
                     }
                 }
+                if let mcpUsage = ledger.cloudByProvider["mcp"], mcpUsage.totalTokens > 0 {
+                    HStack(spacing: 6) {
+                        Text("↳ MCP Server")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(TokenUsageLedger.formatCount(mcpUsage.totalTokens)) tok")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        Text("(\(TokenUsageLedger.formatCount(mcpUsage.promptTokens)) in / \(TokenUsageLedger.formatCount(mcpUsage.completionTokens)) out)")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.leading, 8)
+                }
             }
             .padding(4)
         } label: {
@@ -2633,7 +2949,7 @@ struct ModelInspectorView: View {
         let cloudModel = provider.map { externalAPIs.modelName(for: $0) } ?? ""
         let supportsTemp = provider?.supportsTemperature(for: cloudModel) ?? true
         let supportsTopP = provider?.supportsTopP(for: cloudModel) ?? true
-        let isLocal = !viewModel.isUsingExternalAPI
+        let isLocal = !viewModel.isUsingRemoteModel
         let maxTokenCeiling: Double = isLocal ? 4096 : 8192
 
         return GroupBox {

@@ -12,6 +12,7 @@ final class LocalAIAppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct LocalAIGUIApp: App {
     @NSApplicationDelegateAdaptor(LocalAIAppDelegate.self) private var appDelegate
+    @Environment(\.openWindow) private var openWindow
     @StateObject private var viewModel: ChatViewModel
 
     init() {
@@ -41,7 +42,12 @@ struct LocalAIGUIApp: App {
 
     var body: some Scene {
         WindowGroup("Local AI") {
-            ContentView(viewModel: viewModel, voice: viewModel.voice, externalAPIs: viewModel.externalAPIs)
+            ContentView(
+                viewModel: viewModel,
+                voice: viewModel.voice,
+                externalAPIs: viewModel.externalAPIs,
+                mcpStore: viewModel.mcpStore
+            )
                 .frame(minWidth: 760, minHeight: 480)
                 .preferredColorScheme(viewModel.appearance.colorScheme)
                 .onAppear {
@@ -169,6 +175,13 @@ struct LocalAIGUIApp: App {
                 }
                 .keyboardShortcut("y", modifiers: .command)
 
+                Menu("LLM") {
+                    Button("Train…") {
+                        openWindow(id: "llm-trainer")
+                    }
+                    .keyboardShortcut("t", modifiers: [.command, .shift])
+                }
+
                 Divider()
 
                 Button("Memory Files (.md)…") {
@@ -242,6 +255,12 @@ struct LocalAIGUIApp: App {
                 }
             }
         }
+
+        Window("LLM Trainer — Swift .gguf Studio", id: "llm-trainer") {
+            LLMTrainerWindowView(chatViewModel: viewModel)
+                .preferredColorScheme(viewModel.appearance.colorScheme)
+        }
+        .defaultSize(width: 920, height: 640)
     }
 }
 
@@ -318,10 +337,14 @@ private enum ScreenshotExporter {
         apiStore.openaiModel = "gpt-4o-mini"
         apiStore.claudeModel = "claude-sonnet-4-20250514"
 
+        let demoMCP = MCPSettingsStore(storageURL: tempRoot.appendingPathComponent("mcp_servers.json"))
+        _ = demoMCP.addServer(name: "Parvus Raspberry Pi MCP", url: "http://192.168.1.205:8090/mcp", modelName: "qwen2.5:0.5b")
+
         let vm = ChatViewModel(
             memoryStore: memStore,
             historyStore: histStore,
             externalAPIs: apiStore,
+            mcpStore: demoMCP,
             autoLoadModel: false
         )
         vm.refreshHistory()
@@ -359,7 +382,7 @@ private enum ScreenshotExporter {
 
         // 1. Dark Mode 3-pane Chat Window
         await renderView(
-            ContentView(viewModel: vm, voice: vm.voice, externalAPIs: vm.externalAPIs),
+            ContentView(viewModel: vm, voice: vm.voice, externalAPIs: vm.externalAPIs, mcpStore: vm.mcpStore),
             size: NSSize(width: 1240, height: 720),
             appearance: .darkAqua,
             to: outputDir.appendingPathComponent("localai-chat.png")
@@ -367,15 +390,15 @@ private enum ScreenshotExporter {
 
         // 2. Light Mode 3-pane Chat Window
         await renderView(
-            ContentView(viewModel: vm, voice: vm.voice, externalAPIs: vm.externalAPIs),
+            ContentView(viewModel: vm, voice: vm.voice, externalAPIs: vm.externalAPIs, mcpStore: vm.mcpStore),
             size: NSSize(width: 1240, height: 720),
             appearance: .aqua,
             to: outputDir.appendingPathComponent("localai-chat-light.png")
         )
 
-        // 3. Settings Sheet (Appearance, Voice & Audio, External APIs, Model Downloader)
+        // 3. Settings Sheet (Appearance, Voice & Audio, External APIs, External MCP, Model Downloader)
         await renderView(
-            SettingsSheetView(viewModel: vm, downloader: vm.downloader, voice: vm.voice, externalAPIs: vm.externalAPIs),
+            SettingsSheetView(viewModel: vm, downloader: vm.downloader, voice: vm.voice, externalAPIs: vm.externalAPIs, mcpStore: vm.mcpStore),
             size: NSSize(width: 700, height: 640),
             appearance: .darkAqua,
             to: outputDir.appendingPathComponent("localai-settings.png")

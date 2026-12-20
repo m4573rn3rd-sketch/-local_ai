@@ -145,6 +145,7 @@ final class ChatViewModel: ObservableObject {
     let historyStore: ChatHistoryStore
     let voice = VoiceController()
     let externalAPIs: ExternalAPISettingsStore
+    let mcpStore: MCPSettingsStore
     let modelsDir = expandPath("~/Downloads/source/llm_modles")
     lazy var downloader: ModelDownloadManager = {
         let mgr = ModelDownloadManager(modelsDir: modelsDir)
@@ -166,11 +167,13 @@ final class ChatViewModel: ObservableObject {
         memoryStore: MemoryStore = .shared,
         historyStore: ChatHistoryStore = .shared,
         externalAPIs: ExternalAPISettingsStore? = nil,
+        mcpStore: MCPSettingsStore? = nil,
         autoLoadModel: Bool = true
     ) {
         self.memoryStore = memoryStore
         self.historyStore = historyStore
         self.externalAPIs = externalAPIs ?? ExternalAPISettingsStore()
+        self.mcpStore = mcpStore ?? MCPSettingsStore()
         voice.onTranscriptUpdate = { [weak self] transcript in
             self?.inputText = transcript
         }
@@ -215,6 +218,12 @@ final class ChatViewModel: ObservableObject {
         switch activeSelection {
         case .external(let provider):
             return "\(provider.shortName): \(externalAPIs.modelName(for: provider))"
+        case .mcp(let serverID):
+            if let srv = mcpStore.server(for: serverID) {
+                let m = srv.modelName.isEmpty ? "default" : srv.modelName
+                return "MCP \(srv.name) (\(m))"
+            }
+            return "External MCP Server"
         case .local(let url):
             return url.lastPathComponent
         case nil:
@@ -227,9 +236,49 @@ final class ChatViewModel: ObservableObject {
         return false
     }
 
+    var isUsingMCPServer: Bool {
+        if case .mcp = activeSelection { return true }
+        return false
+    }
+
+    var isUsingRemoteModel: Bool {
+        isUsingExternalAPI || isUsingMCPServer
+    }
+
     var activeExternalProvider: ExternalAPIProvider? {
         if case .external(let provider) = activeSelection { return provider }
         return nil
+    }
+
+    var activeMCPServer: MCPServerConfig? {
+        if case .mcp(let id) = activeSelection { return mcpStore.server(for: id) }
+        return nil
+    }
+
+    func selectMCPModel(serverID: UUID, model: String? = nil) {
+        if let model, !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            mcpStore.setModelName(model, for: serverID)
+        }
+        if activeSelection == .mcp(serverID) {
+            refreshMCPStatus()
+        } else {
+            selectModel(.mcp(serverID))
+        }
+    }
+
+    func refreshMCPStatus() {
+        guard case .mcp(let id) = activeSelection,
+              let srv = mcpStore.server(for: id) else { return }
+        let m = srv.modelName.isEmpty ? "default" : srv.modelName
+        if let st = mcpStore.statuses[id] {
+            if st.isOnline {
+                modelStatus = "MCP \(srv.name) (\(m)) — Connected (\(st.discoveredTools.count) MCP tools)"
+            } else {
+                modelStatus = "MCP \(srv.name) — \(st.errorMessage ?? "Offline")"
+            }
+        } else {
+            modelStatus = "MCP \(srv.name) (\(m)) — Ready"
+        }
     }
 
     var localModelSupportsThinking: Bool {
@@ -301,6 +350,10 @@ final class ChatViewModel: ObservableObject {
         case .external(let provider):
             selectedModelURL = nil
             modelStatus = "Unloading local model for \(provider.displayName)…"
+        case .mcp(let serverID):
+            selectedModelURL = nil
+            let name = mcpStore.server(for: serverID)?.name ?? "MCP Server"
+            modelStatus = "Unloading local model for \(name)…"
         }
 
         // 2. Serialize stop -> wait -> unload old Metal model -> load next model
@@ -326,6 +379,14 @@ final class ChatViewModel: ObservableObject {
             case .external:
                 self.isLoadingModel = false
                 self.refreshExternalAPIStatus()
+
+            case .mcp(let serverID):
+                self.isLoadingModel = false
+                self.refreshMCPStatus()
+                Task { @MainActor in
+                    _ = await self.mcpStore.testConnection(for: serverID)
+                    self.refreshMCPStatus()
+                }
 
             case .local(let url):
                 self.modelStatus = "Loading \(url.lastPathComponent) on Metal…"
@@ -802,6 +863,7 @@ final class ChatViewModel: ObservableObject {
         guard (!trimmed.isEmpty || !attachments.isEmpty), !isGenerating, !isLoadingModel else { return }
 
         let chosenProvider: ExternalAPIProvider?
+        let chosenMCP: MCPServerConfig?
         if case .external(let provider) = activeSelection {
             guard externalAPIs.hasKey(for: provider) else {
                 messages.append(ChatMessageItem(
@@ -812,12 +874,24 @@ final class ChatViewModel: ObservableObject {
                 return
             }
             chosenProvider = provider
+            chosenMCP = nil
+        } else if case .mcp(let serverID) = activeSelection {
+            guard let srv = mcpStore.server(for: serverID) else {
+                messages.append(ChatMessageItem(
+                    role: .error,
+                    content: "Selected MCP server no longer exists. Configure one in Settings (⌘,) → External MCP Servers."
+                ))
+                return
+            }
+            chosenProvider = nil
+            chosenMCP = srv
         } else {
             guard engine != nil else {
                 messages.append(ChatMessageItem(role: .error, content: "No model loaded yet."))
                 return
             }
             chosenProvider = nil
+            chosenMCP = nil
         }
 
         voice.stopListening()
@@ -844,7 +918,7 @@ final class ChatViewModel: ObservableObject {
 
         let localEngine = engine
         activeTask = Task {
-            await runConversationTurn(localEngine: localEngine, externalProvider: chosenProvider)
+            await runConversationTurn(localEngine: localEngine, externalProvider: chosenProvider, mcpServer: chosenMCP)
             await MainActor.run {
                 self.isGenerating = false
                 self.activeTask = nil
@@ -858,7 +932,11 @@ final class ChatViewModel: ObservableObject {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func runConversationTurn(localEngine: NativeLlamaActor?, externalProvider: ExternalAPIProvider?) async {
+    private func runConversationTurn(
+        localEngine: NativeLlamaActor?,
+        externalProvider: ExternalAPIProvider?,
+        mcpServer: MCPServerConfig?
+    ) async {
         var executedToolSignatures: Set<String> = []
         var autoMemoryRounds = 0
 
@@ -910,6 +988,17 @@ final class ChatViewModel: ObservableObject {
                         enableThinking: thinking,
                         callbacks: callbacks
                     )
+                } else if let mcp = mcpServer {
+                    res = try await MCPClient.generate(
+                        server: mcp,
+                        modelOverride: mcp.modelName,
+                        messages: snapshot,
+                        tools: tools,
+                        temperature: temp,
+                        maxTokens: curMaxTokens,
+                        topP: curTopP,
+                        callbacks: callbacks
+                    )
                 } else if let engine = localEngine {
                     res = try await engine.generate(
                         messages: snapshot,
@@ -922,22 +1011,22 @@ final class ChatViewModel: ObservableObject {
                         callbacks: callbacks
                     )
                 } else {
-                    throw NSError(domain: "ChatViewModel", code: 1, userInfo: [NSLocalizedDescriptionKey: "No model or external API selected."])
+                    throw NSError(domain: "ChatViewModel", code: 1, userInfo: [NSLocalizedDescriptionKey: "No model, external API, or MCP server selected."])
                 }
 
                 let promptToks = (res.timings["prompt_n"] as? Int) ?? 0
                 let outToks = (res.timings["predicted_n"] as? Int) ?? 0
                 if promptToks > 0 || outToks > 0 {
-                    let isCloudTurn = (externalProvider != nil)
-                    let providerKey = externalProvider?.rawValue
+                    let isRemoteTurn = (externalProvider != nil || mcpServer != nil)
+                    let providerKey: String? = externalProvider?.rawValue ?? (mcpServer != nil ? "mcp" : nil)
                     sessionTokenUsage.record(
-                        isCloud: isCloudTurn,
+                        isCloud: isRemoteTurn,
                         providerKey: providerKey,
                         promptTokens: promptToks,
                         completionTokens: outToks
                     )
                     let updatedArchive = historyStore.recordTokenUsage(
-                        isCloud: isCloudTurn,
+                        isCloud: isRemoteTurn,
                         providerKey: providerKey,
                         promptTokens: promptToks,
                         completionTokens: outToks
