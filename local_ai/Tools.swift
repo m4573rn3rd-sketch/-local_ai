@@ -1,4 +1,8 @@
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Foundation
 
 enum LocalTools {
@@ -321,8 +325,11 @@ enum LocalTools {
         }
 
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
-        process.arguments = ["-lc", command]
+        let shellPath = ["/bin/zsh", "/bin/bash", "/bin/sh"].first {
+            FileManager.default.isExecutableFile(atPath: $0)
+        } ?? "/bin/sh"
+        process.executableURL = URL(fileURLWithPath: shellPath)
+        process.arguments = shellPath.hasSuffix("/sh") ? ["-c", command] : ["-lc", command]
         if let cwd = args["cwd"] as? String, !cwd.isEmpty {
             process.currentDirectoryURL = expandPath(cwd)
         }

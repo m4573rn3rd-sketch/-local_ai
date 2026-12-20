@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 struct ToolCallItem {
     var id: String
@@ -89,6 +92,7 @@ final class ChatClient: ChatBackend {
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
 
+        #if canImport(Darwin)
         let (bytes, response) = try await session.bytes(for: request)
         if let http = response as? HTTPURLResponse, http.statusCode != 200 {
             var errData = Data()
@@ -100,6 +104,18 @@ final class ChatClient: ChatBackend {
                 userInfo: [NSLocalizedDescriptionKey: "Server returned HTTP \(http.statusCode): \(msg)"]
             )
         }
+        #else
+        let (rawData, response) = try await session.data(for: request)
+        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+            let msg = String(data: rawData, encoding: .utf8) ?? ""
+            throw NSError(
+                domain: "ChatClient",
+                code: http.statusCode,
+                userInfo: [NSLocalizedDescriptionKey: "Server returned HTTP \(http.statusCode): \(msg)"]
+            )
+        }
+        let linuxLines = (String(data: rawData, encoding: .utf8) ?? "").components(separatedBy: .newlines)
+        #endif
 
         var contentParts: [String] = []
         var toolCallsByIndex: [Int: ToolCallItem] = [:]
@@ -108,105 +124,124 @@ final class ChatClient: ChatBackend {
         var timings: [String: Any]?
         var interrupted = false
 
+        func processSSELine(_ rawLine: String) throws -> Bool {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard line.hasPrefix("data:") else { return true }
+            let dataStr = String(line.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if dataStr == "[DONE]" {
+                return false
+            }
+            guard let jsonData = dataStr.data(using: .utf8),
+                  let event = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] else {
+                return true
+            }
+
+            if let errObj = event["error"] {
+                let errMessage: String
+                if let dict = errObj as? [String: Any], let msg = dict["message"] as? String {
+                    errMessage = msg
+                } else {
+                    errMessage = String(describing: errObj)
+                }
+                throw NSError(
+                    domain: "ChatClient",
+                    code: -2,
+                    userInfo: [NSLocalizedDescriptionKey: "llama-server error: \(errMessage)"]
+                )
+            }
+
+            if let t = event["timings"] as? [String: Any] {
+                timings = t
+            }
+
+            guard let choices = event["choices"] as? [[String: Any]],
+                  let first = choices.first,
+                  let delta = first["delta"] as? [String: Any] else {
+                return true
+            }
+
+            if let reasoning = delta["reasoning_content"] as? String, !reasoning.isEmpty {
+                if showThinking {
+                    if !inThinking {
+                        if printPrefix {
+                            TerminalIO.writeOut(ANSI.style(ANSI.dim, "thinking... "))
+                        }
+                        inThinking = true
+                    }
+                    TerminalIO.writeOut(ANSI.style(ANSI.dim, reasoning))
+                }
+            }
+
+            if let text = delta["content"] as? String, !text.isEmpty {
+                if inThinking {
+                    TerminalIO.writeOut("\n\n")
+                    inThinking = false
+                }
+                let textToPrint: String
+                if !sawAnyContent {
+                    if printPrefix {
+                        TerminalIO.writeOut(ANSI.style("\(ANSI.bold);\(ANSI.green)", "AI> "))
+                    }
+                    textToPrint = contentParts.isEmpty ? text.replacingOccurrences(of: #"^\n+"#, with: "", options: .regularExpression) : text
+                    sawAnyContent = true
+                } else {
+                    textToPrint = text
+                }
+                contentParts.append(text)
+                TerminalIO.writeOut(textToPrint)
+            }
+
+            if let deltaTCs = delta["tool_calls"] as? [[String: Any]] {
+                for tc in deltaTCs {
+                    let idx = (tc["index"] as? Int) ?? 0
+                    var entry = toolCallsByIndex[idx] ?? ToolCallItem(
+                        id: "call_\(idx)",
+                        type: "function",
+                        name: "",
+                        arguments: ""
+                    )
+                    if let id = tc["id"] as? String, !id.isEmpty {
+                        entry.id = id
+                    }
+                    if let type = tc["type"] as? String, !type.isEmpty {
+                        entry.type = type
+                    }
+                    if let fn = tc["function"] as? [String: Any] {
+                        if let name = fn["name"] as? String {
+                            entry.name += name
+                        }
+                        if let args = fn["arguments"] as? String {
+                            entry.arguments += args
+                        }
+                    }
+                    toolCallsByIndex[idx] = entry
+                }
+            }
+            return true
+        }
+
         do {
+            #if canImport(Darwin)
             for try await rawLine in bytes.lines {
                 if Task.isCancelled {
                     interrupted = true
                     break
                 }
-                let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard line.hasPrefix("data:") else { continue }
-                let dataStr = String(line.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
-                if dataStr == "[DONE]" {
+                if !(try processSSELine(rawLine)) {
                     break
                 }
-                guard let jsonData = dataStr.data(using: .utf8),
-                      let event = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] else {
-                    continue
+            }
+            #else
+            for rawLine in linuxLines {
+                if Task.isCancelled {
+                    interrupted = true
+                    break
                 }
-
-                if let errObj = event["error"] {
-                    let errMessage: String
-                    if let dict = errObj as? [String: Any], let msg = dict["message"] as? String {
-                        errMessage = msg
-                    } else {
-                        errMessage = String(describing: errObj)
-                    }
-                    throw NSError(
-                        domain: "ChatClient",
-                        code: -2,
-                        userInfo: [NSLocalizedDescriptionKey: "llama-server error: \(errMessage)"]
-                    )
-                }
-
-                if let t = event["timings"] as? [String: Any] {
-                    timings = t
-                }
-
-                guard let choices = event["choices"] as? [[String: Any]],
-                      let first = choices.first,
-                      let delta = first["delta"] as? [String: Any] else {
-                    continue
-                }
-
-                if let reasoning = delta["reasoning_content"] as? String, !reasoning.isEmpty {
-                    if showThinking {
-                        if !inThinking {
-                            if printPrefix {
-                                TerminalIO.writeOut(ANSI.style(ANSI.dim, "thinking... "))
-                            }
-                            inThinking = true
-                        }
-                        TerminalIO.writeOut(ANSI.style(ANSI.dim, reasoning))
-                    }
-                }
-
-                if let text = delta["content"] as? String, !text.isEmpty {
-                    if inThinking {
-                        TerminalIO.writeOut("\n\n")
-                        inThinking = false
-                    }
-                    let textToPrint: String
-                    if !sawAnyContent {
-                        if printPrefix {
-                            TerminalIO.writeOut(ANSI.style("\(ANSI.bold);\(ANSI.green)", "AI> "))
-                        }
-                        textToPrint = contentParts.isEmpty ? text.replacingOccurrences(of: #"^\n+"#, with: "", options: .regularExpression) : text
-                        sawAnyContent = true
-                    } else {
-                        textToPrint = text
-                    }
-                    contentParts.append(text)
-                    TerminalIO.writeOut(textToPrint)
-                }
-
-                if let deltaTCs = delta["tool_calls"] as? [[String: Any]] {
-                    for tc in deltaTCs {
-                        let idx = (tc["index"] as? Int) ?? 0
-                        var entry = toolCallsByIndex[idx] ?? ToolCallItem(
-                            id: "call_\(idx)",
-                            type: "function",
-                            name: "",
-                            arguments: ""
-                        )
-                        if let id = tc["id"] as? String, !id.isEmpty {
-                            entry.id = id
-                        }
-                        if let type = tc["type"] as? String, !type.isEmpty {
-                            entry.type = type
-                        }
-                        if let fn = tc["function"] as? [String: Any] {
-                            if let name = fn["name"] as? String {
-                                entry.name += name
-                            }
-                            if let args = fn["arguments"] as? String {
-                                entry.arguments += args
-                            }
-                        }
-                        toolCallsByIndex[idx] = entry
-                    }
+                if !(try processSSELine(rawLine)) {
+                    break
                 }
             }
+            #endif
         } catch is CancellationError {
             interrupted = true
             TerminalIO.writeOut(ANSI.style(ANSI.yellow, "\n[generation stopped]"))

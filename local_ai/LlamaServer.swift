@@ -1,5 +1,12 @@
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 final class ManagedLlamaServer {
     static let stateFileURL = expandPath("~/.local_ai_server.json")
@@ -237,21 +244,32 @@ final class ManagedLlamaServer {
     }
 
     private static func findFreePort() throws -> UInt16 {
-        let sock = socket(AF_INET, SOCK_STREAM, 0)
+        #if canImport(Darwin)
+        let sockType = SOCK_STREAM
+        #else
+        let sockType = Int32(SOCK_STREAM.rawValue)
+        #endif
+        let sock = socket(AF_INET, sockType, 0)
         guard sock >= 0 else {
             throw NSError(domain: "ManagedLlamaServer", code: Int(errno), userInfo: [NSLocalizedDescriptionKey: "Failed to create socket"])
         }
         defer { close(sock) }
 
         var addr = sockaddr_in()
+        #if canImport(Darwin)
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        #endif
         addr.sin_family = sa_family_t(AF_INET)
         addr.sin_port = 0
         addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
 
         let bindResult = withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                #if canImport(Darwin)
                 Darwin.bind(sock, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                #elseif canImport(Glibc)
+                Glibc.bind(sock, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                #endif
             }
         }
         guard bindResult == 0 else {

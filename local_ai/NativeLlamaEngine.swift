@@ -1,4 +1,9 @@
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+import Dispatch
 import Foundation
 import llama
 
@@ -82,14 +87,22 @@ actor NativeLlamaActor {
             )
         }
 
+        #if os(macOS)
         let nThreads = Int32(max(1, min(6, ProcessInfo.processInfo.processorCount - 2)))
+        #else
+        let nThreads = Int32(max(1, ProcessInfo.processInfo.processorCount))
+        #endif
         var ctxParams = llama_context_default_params()
         ctxParams.n_ctx = UInt32(ctxSize)
         ctxParams.n_batch = UInt32(batchSize)
         ctxParams.n_ubatch = 256
         ctxParams.n_threads = nThreads
         ctxParams.n_threads_batch = nThreads
+        #if os(macOS)
         ctxParams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED
+        #else
+        ctxParams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO
+        #endif
         ctxParams.type_k = GGML_TYPE_Q8_0
         ctxParams.type_v = GGML_TYPE_Q8_0
 
@@ -410,7 +423,7 @@ actor NativeLlamaActor {
             n = llama_token_to_piece(vocab, token, &buf, Int32(buf.count), 0, false)
         }
         guard n > 0 else { return [] }
-        return buf.prefix(Int(n)).map { UInt8(bitPattern: $0) }
+        return buf.prefix(Int(n)).map { UInt8(truncatingIfNeeded: $0) }
     }
 
     private func decodeValidUTF8(_ bytes: inout [UInt8]) -> String? {

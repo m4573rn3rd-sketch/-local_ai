@@ -1,4 +1,8 @@
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Foundation
 
 enum ANSI {
@@ -85,7 +89,15 @@ enum TerminalIO {
 }
 
 func expandPath(_ raw: String) -> URL {
-    let expanded = (raw as NSString).expandingTildeInPath
+    let home = FileManager.default.homeDirectoryForCurrentUser.path
+    let expanded: String
+    if raw == "~" {
+        expanded = home
+    } else if raw.hasPrefix("~/") {
+        expanded = home + String(raw.dropFirst())
+    } else {
+        expanded = (raw as NSString).expandingTildeInPath
+    }
     return URL(fileURLWithPath: expanded).standardizedFileURL
 }
 

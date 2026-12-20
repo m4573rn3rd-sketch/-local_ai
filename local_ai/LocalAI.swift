@@ -1,5 +1,20 @@
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+import Dispatch
 import Foundation
+
+private func exitProcess(_ code: Int32) -> Never {
+#if canImport(Darwin)
+    Darwin.exit(code)
+#elseif canImport(Glibc)
+    Glibc.exit(code)
+#else
+    exit(code)
+#endif
+}
 
 final class SignalController {
     private var sigintSource: DispatchSourceSignal?
@@ -25,7 +40,7 @@ final class SignalController {
                 task.cancel()
             } else {
                 self.onTerminate?()
-                Darwin.exit(130)
+                exitProcess(130)
             }
         }
         intSrc.resume()
@@ -34,7 +49,7 @@ final class SignalController {
         let termSrc = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
         termSrc.setEventHandler { [weak self] in
             self?.onTerminate?()
-            Darwin.exit(143)
+            exitProcess(143)
         }
         termSrc.resume()
         sigtermSource = termSrc
@@ -42,7 +57,7 @@ final class SignalController {
         let hupSrc = DispatchSource.makeSignalSource(signal: SIGHUP, queue: .global())
         hupSrc.setEventHandler { [weak self] in
             self?.onTerminate?()
-            Darwin.exit(129)
+            exitProcess(129)
         }
         hupSrc.resume()
         sighupSource = hupSrc
@@ -83,7 +98,7 @@ struct LocalAI {
             options = try CLIOptions.parse(CommandLine.arguments)
         } catch {
             TerminalIO.writeErr("Error: \(error.localizedDescription)\n")
-            Darwin.exit(2)
+            exitProcess(2)
         }
 
         if options.showHelp {
@@ -100,7 +115,7 @@ struct LocalAI {
             let models = ModelStore.listGGUFModels(in: options.modelsDir)
             if models.isEmpty {
                 TerminalIO.writeOut("No .gguf models found in \(options.modelsDir.path)\n")
-                Darwin.exit(1)
+                exitProcess(1)
             }
             for m in models {
                 let bytes = (try? m.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
@@ -151,15 +166,21 @@ struct LocalAI {
             } else {
                 let modelPath = try ModelStore.resolveModelPath(modelArg: options.model, modelsDir: options.modelsDir)
                 modelLabel = modelPath.lastPathComponent
+                #if os(macOS)
                 modeNote = "in-process Metal"
+                let defaultGPULayers: Int32 = 99
+                #else
+                modeNote = "in-process CPU"
+                let defaultGPULayers: Int32 = 0
+                #endif
                 let showLoading = isatty(STDERR_FILENO) != 0 && !options.verbose
                 if showLoading {
-                    TerminalIO.writeErr(ANSI.style(ANSI.dim, "Loading \(modelLabel) on Metal..."))
+                    TerminalIO.writeErr(ANSI.style(ANSI.dim, "Loading \(modelLabel) (\(modeNote))..."))
                 }
                 let loaded = try NativeLlamaActor(
                     modelPath: modelPath,
                     ctxSize: options.ctxSize,
-                    gpuLayers: 99,
+                    gpuLayers: defaultGPULayers,
                     verbose: options.verbose
                 )
                 if showLoading {
@@ -177,7 +198,7 @@ struct LocalAI {
             }
         } catch {
             TerminalIO.writeErr("\nError: \(error.localizedDescription)\n")
-            Darwin.exit(1)
+            exitProcess(1)
         }
 
         let memoryStore = MemoryStore.shared
@@ -205,14 +226,14 @@ struct LocalAI {
                 if interrupted {
                     nativeEngine?.releaseResourcesSync()
                     NativeLlamaActor.shutdownBackend()
-                    Darwin.exit(130)
+                    exitProcess(130)
                 }
                 return
             } catch {
                 TerminalIO.writeErr("Error: \(error.localizedDescription)\n")
                 nativeEngine?.releaseResourcesSync()
                 NativeLlamaActor.shutdownBackend()
-                Darwin.exit(1)
+                exitProcess(1)
             }
         }
 
@@ -307,11 +328,21 @@ struct LocalAI {
                 case "/memory":
                     if rest.lowercased() == "open" {
                         try? memoryStore.ensureDirectory()
+                        #if os(macOS)
                         let p = Process()
                         p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
                         p.arguments = [memoryStore.directory.path]
                         try? p.run()
                         TerminalIO.writeOut(ANSI.style(ANSI.dim, "Opened \(memoryStore.directory.path) in Finder.\n\n"))
+                        #else
+                        if FileManager.default.isExecutableFile(atPath: "/usr/bin/xdg-open") {
+                            let p = Process()
+                            p.executableURL = URL(fileURLWithPath: "/usr/bin/xdg-open")
+                            p.arguments = [memoryStore.directory.path]
+                            try? p.run()
+                        }
+                        TerminalIO.writeOut(ANSI.style(ANSI.dim, "Memory directory: \(memoryStore.directory.path)\n\n"))
+                        #endif
                     } else if !rest.isEmpty {
                         do {
                             let content = try memoryStore.read(topic: rest)
