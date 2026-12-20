@@ -84,6 +84,7 @@ final class ChatViewModel: ObservableObject {
     @Published var isGenerating: Bool = false
     @Published var enableThinking: Bool = false
     @Published var enableTools: Bool = true
+    @Published var isMediaMode: Bool = false
     @Published var autoApproveMemory: Bool = UserDefaults.standard.object(forKey: "local_ai_auto_approve_memory") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(autoApproveMemory, forKey: "local_ai_auto_approve_memory")
@@ -444,6 +445,23 @@ final class ChatViewModel: ObservableObject {
             return url.lastPathComponent
         case nil:
             return selectedModelURL?.lastPathComponent ?? "Local AI"
+        }
+    }
+
+    var activeMediaModelDisplayName: String {
+        switch mediaManager.selectedBackend {
+        case .nanoBanana3, .nanoBanana2, .nanoBananaPro:
+            return mediaManager.selectedBackend.shortName
+        case .localMetal:
+            if let u = mediaManager.selectedLocalModelURL {
+                return "Local: \(u.lastPathComponent)"
+            }
+            return "Local Metal"
+        case .mcpServer:
+            if let srv = mediaManager.selectedMCPServer() {
+                return "MCP: \(srv.name)"
+            }
+            return "MCP Image Server"
         }
     }
 
@@ -1170,6 +1188,112 @@ final class ChatViewModel: ObservableObject {
         let attachments = pendingAttachments
         guard (!trimmed.isEmpty || !attachments.isEmpty), !isGenerating, !isLoadingModel else { return }
 
+        // Direct Media Generation Mode from Chat Toolbar
+        if isMediaMode {
+            guard !trimmed.isEmpty else { return }
+            voice.stopListening()
+            inputText = ""
+            pendingAttachments.removeAll()
+            messages.append(ChatMessageItem(role: .user, content: trimmed))
+            isGenerating = true
+            let backend = mediaManager.selectedBackend
+            let aspect = mediaManager.selectedAspectRatio
+            let neg = mediaManager.negativePromptText
+            let localModel = mediaManager.selectedLocalModelURL
+            let localSteps = Int(mediaManager.localSteps)
+            let mcpServer = mediaManager.selectedMCPServer()
+            let mcpSteps = Int(mediaManager.mcpSteps)
+            let mcpRes = mediaManager.mcpResolution
+            let label = activeMediaModelDisplayName
+            let sessionID = currentSessionID
+
+            let placeholder = ChatMessageItem(
+                role: .assistant,
+                content: "",
+                modelLabel: label
+            )
+            let placeholderID = placeholder.id
+            messages.append(placeholder)
+
+            activeTask = Task {
+                let t0 = Date()
+                do {
+                    let item: MediaItem
+                    var caption = ""
+                    if backend.isCloud {
+                        let key = externalAPIs.apiKey(for: .gemini)
+                        let res = try await AIImageGenerator.generateWithNanoBanana(
+                            prompt: trimmed,
+                            backend: backend,
+                            aspectRatio: aspect,
+                            apiKey: key,
+                            store: mediaManager.store,
+                            sourceSessionID: sessionID
+                        )
+                        item = res.item
+                        caption = res.caption
+                    } else if backend == .mcpServer {
+                        guard let srv = mcpServer else {
+                            throw NSError(domain: "MediaManager", code: 404, userInfo: [NSLocalizedDescriptionKey: "No External MCP Server configured. Add one in Settings (⌘,) → External MCP Servers."])
+                        }
+                        item = try await AIImageGenerator.generateWithMCPServer(
+                            server: srv,
+                            prompt: trimmed,
+                            negativePrompt: neg,
+                            aspectRatio: aspect,
+                            baseResolution: mcpRes,
+                            steps: mcpSteps,
+                            store: mediaManager.store,
+                            sourceSessionID: sessionID
+                        )
+                    } else {
+                        guard let modelURL = localModel else {
+                            throw NSError(domain: "MediaManager", code: 404, userInfo: [NSLocalizedDescriptionKey: "No local diffusion model installed. Download one in Tools → Media → Manager (⇧⌘I)."])
+                        }
+                        item = try await AIImageGenerator.generateLocallyWithMetal(
+                            prompt: trimmed,
+                            negativePrompt: neg,
+                            modelURL: modelURL,
+                            aspectRatio: aspect,
+                            stepsOverride: localSteps,
+                            store: mediaManager.store,
+                            sourceSessionID: sessionID
+                        )
+                    }
+                    let elapsed = Date().timeIntervalSince(t0)
+                    let filePath = mediaManager.fileURL(for: item).path
+                    await MainActor.run {
+                        mediaManager.refreshLibrary()
+                        mediaManager.selectedItemID = item.id
+                        if let idx = messages.firstIndex(where: { $0.id == placeholderID }) {
+                            let summary = caption.isEmpty
+                                ? "Generated \(item.width)×\(item.height) image via **\(item.backend)** (`\(item.modelName)`). Double-click the image to open it, or manage all images in **Tools → Media → Manager (⇧⌘I)**."
+                                : caption
+                            messages[idx].content = summary
+                            messages[idx].generatedImagePaths = [filePath]
+                            messages[idx].stats = String(format: "%d×%d • %.1fs • %@", item.width, item.height, elapsed, item.backend)
+                        }
+                        apiMessages.append(["role": "user", "content": "[Image Generation Prompt] \(trimmed)"])
+                        apiMessages.append(["role": "assistant", "content": "Generated image \(item.filename) (\(item.width)×\(item.height)) via \(item.backend)."])
+                        self.isGenerating = false
+                        self.activeTask = nil
+                        self.persistCurrentSession()
+                    }
+                } catch {
+                    await MainActor.run {
+                        if let idx = messages.firstIndex(where: { $0.id == placeholderID }) {
+                            messages.remove(at: idx)
+                        }
+                        messages.append(ChatMessageItem(role: .error, content: error.localizedDescription))
+                        self.isGenerating = false
+                        self.activeTask = nil
+                        self.persistCurrentSession()
+                    }
+                }
+            }
+            return
+        }
+
         let chosenProvider: ExternalAPIProvider?
         let chosenMCP: MCPServerConfig?
         if case .external(let provider) = activeSelection {
@@ -1242,6 +1366,10 @@ final class ChatViewModel: ObservableObject {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    static func isToolErrorResult(_ resultStr: String, summary: String) -> Bool {
+        LocalTools.isErrorResult(resultStr, summary: summary)
+    }
+
     private func runConversationTurn(
         localEngine: NativeLlamaActor?,
         externalProvider: ExternalAPIProvider?,
@@ -1249,6 +1377,8 @@ final class ChatViewModel: ObservableObject {
     ) async {
         var executedToolSignatures: Set<String> = []
         var autoMemoryRounds = 0
+        var consecutiveErrorRounds = 0
+        var forcePlainTextRound = false
 
         for _ in 0..<LocalTools.maxToolRounds {
             if Task.isCancelled { return }
@@ -1267,7 +1397,7 @@ final class ChatViewModel: ObservableObject {
             let curTopK = topK
             let curMaxTokens = maxOutputTokens
             let thinking = enableThinking
-            let tools = enableTools ? LocalTools.schema : nil
+            let tools = (enableTools && !forcePlainTextRound) ? LocalTools.schema : nil
 
             let callbacks = StreamCallbacks(
                 onThinking: { [weak self] chunk in
@@ -1404,6 +1534,9 @@ final class ChatViewModel: ObservableObject {
                 assistantAPI["content"] = res.content.isEmpty ? NSNull() : res.content
                 apiMessages.append(assistantAPI)
 
+                var roundHadAnySuccess = false
+                var roundHadAnyError = false
+
                 for tc in res.toolCalls {
                     let parsedArgs: [String: Any]
                     if let data = tc.arguments.data(using: .utf8),
@@ -1441,6 +1574,7 @@ final class ChatViewModel: ObservableObject {
                         ])
                         return
                     case .deny:
+                        roundHadAnyError = true
                         toolHistory = historyStore.appendToolRecord(
                             ToolExecutionRecord(toolName: tc.name, preview: tc.arguments, status: "Denied", summary: "Denied by user")
                         ).toolRecords
@@ -1454,6 +1588,11 @@ final class ChatViewModel: ObservableObject {
                         ])
                     case .allow:
                         let (resultStr, summary, genImagePath) = await executeApprovedTool(name: tc.name, parsedArgs: parsedArgs)
+                        if Self.isToolErrorResult(resultStr, summary: summary) {
+                            roundHadAnyError = true
+                        } else {
+                            roundHadAnySuccess = true
+                        }
                         toolHistory = historyStore.appendToolRecord(
                             ToolExecutionRecord(
                                 toolName: tc.name,
@@ -1476,6 +1615,15 @@ final class ChatViewModel: ObservableObject {
                             "content": resultStr
                         ])
                     }
+                }
+
+                if roundHadAnyError && !roundHadAnySuccess {
+                    consecutiveErrorRounds += 1
+                    if consecutiveErrorRounds >= 2 {
+                        forcePlainTextRound = true
+                    }
+                } else if roundHadAnySuccess {
+                    consecutiveErrorRounds = 0
                 }
             } catch {
                 if let idx = messages.firstIndex(where: { $0.id == assistantID }),
@@ -1726,6 +1874,8 @@ final class ChatViewModel: ObservableObject {
         var subAPI = initialMessages
         var executedSignatures: Set<String> = []
         var autoMemoryRounds = 0
+        var consecutiveErrorRounds = 0
+        var forcePlainTextRound = false
 
         for _ in 0..<LocalTools.maxToolRounds {
             if Task.isCancelled { return }
@@ -1745,7 +1895,7 @@ final class ChatViewModel: ObservableObject {
             let curTopK = topK
             let curMaxTokens = maxOutputTokens
             let thinking = enableThinking
-            let tools = enableTools ? LocalTools.schema : nil
+            let tools = (enableTools && !forcePlainTextRound) ? LocalTools.schema : nil
 
             let callbacks = StreamCallbacks(
                 onThinking: { [weak self] chunk in
@@ -1847,6 +1997,9 @@ final class ChatViewModel: ObservableObject {
                 assistantAPI["content"] = res.content.isEmpty ? NSNull() : res.content
                 subAPI.append(assistantAPI)
 
+                var subRoundSuccess = false
+                var subRoundError = false
+
                 for tc in res.toolCalls {
                     let parsedArgs: [String: Any]
                     if let data = tc.arguments.data(using: .utf8),
@@ -1875,6 +2028,7 @@ final class ChatViewModel: ObservableObject {
                         ).toolRecords
                         return
                     case .deny:
+                        subRoundError = true
                         toolHistory = historyStore.appendToolRecord(
                             ToolExecutionRecord(toolName: tc.name, preview: tc.arguments, status: "Denied", summary: "Denied in sub-chat")
                         ).toolRecords
@@ -1888,6 +2042,11 @@ final class ChatViewModel: ObservableObject {
                         ])
                     case .allow:
                         let (resultStr, summary, genImagePath) = await executeApprovedTool(name: tc.name, parsedArgs: parsedArgs)
+                        if Self.isToolErrorResult(resultStr, summary: summary) {
+                            subRoundError = true
+                        } else {
+                            subRoundSuccess = true
+                        }
                         toolHistory = historyStore.appendToolRecord(
                             ToolExecutionRecord(
                                 toolName: tc.name,
@@ -1912,6 +2071,15 @@ final class ChatViewModel: ObservableObject {
                             "content": resultStr
                         ])
                     }
+                }
+
+                if subRoundError && !subRoundSuccess {
+                    consecutiveErrorRounds += 1
+                    if consecutiveErrorRounds >= 2 {
+                        forcePlainTextRound = true
+                    }
+                } else if subRoundSuccess {
+                    consecutiveErrorRounds = 0
                 }
             } catch {
                 if let pIdx = messages.firstIndex(where: { $0.id == parentID }) {

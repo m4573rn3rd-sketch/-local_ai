@@ -7,6 +7,7 @@ struct ContentView: View {
     @ObservedObject var voice: VoiceController
     @ObservedObject var externalAPIs: ExternalAPISettingsStore
     @ObservedObject var mcpStore: MCPSettingsStore
+    @Environment(\.openWindow) private var openWindow
     @State private var isDroppingFiles: Bool = false
 
     var body: some View {
@@ -67,7 +68,8 @@ struct ContentView: View {
                     viewModel: viewModel,
                     voice: voice,
                     externalAPIs: externalAPIs,
-                    mcpStore: mcpStore
+                    mcpStore: mcpStore,
+                    media: viewModel.mediaManager
                 )
                 .frame(minWidth: 245, idealWidth: 280, maxWidth: 360)
             }
@@ -85,6 +87,15 @@ struct ContentView: View {
             }
 
             ToolbarItemGroup(placement: .automatic) {
+                if viewModel.isMediaMode {
+                    MediaModeModelMenu(
+                        viewModel: viewModel,
+                        media: viewModel.mediaManager,
+                        externalAPIs: externalAPIs,
+                        mcpStore: mcpStore,
+                        onOpenMediaManager: { openWindow(id: "media-manager") }
+                    )
+                } else {
                 Menu {
                     Section("Local Models (Apple Silicon Metal)") {
                         if viewModel.availableModels.isEmpty {
@@ -200,6 +211,14 @@ struct ContentView: View {
                 }
                 .menuStyle(.borderedButton)
                 .help("Switch between local Metal models and Cloud API models (Gemini, ChatGPT, Claude)")
+                }
+
+                Toggle(isOn: $viewModel.isMediaMode) {
+                    Label("Media", systemImage: viewModel.isMediaMode ? "wand.and.stars.inverse" : "photo.badge.plus")
+                }
+                .toggleStyle(.button)
+                .tint(.accentColor)
+                .help(viewModel.isMediaMode ? "Exit Media Generation Mode (return to Chat LLMs)" : "Switch to Media Generation Mode (Nano Banana 3, Local Metal & MCP Image Models)")
 
                 Button {
                     viewModel.pickModelFile()
@@ -507,7 +526,15 @@ struct ContentView: View {
                     .help(voice.isListening ? "Stop listening (⌘L)" : "Talk to Local AI with your microphone (⌘L)")
                 }
 
-                TextField(voice.isListening ? "Listening… speak now" : "Message Local AI…", text: $viewModel.inputText, axis: .vertical)
+                TextField(
+                    voice.isListening
+                        ? "Listening… speak now"
+                        : (viewModel.isMediaMode
+                            ? "Describe an image to generate with \(viewModel.activeMediaModelDisplayName)…"
+                            : "Message Local AI…"),
+                    text: $viewModel.inputText,
+                    axis: .vertical
+                )
                     .textFieldStyle(.plain)
                     .lineLimit(1...6)
                     .padding(.horizontal, 12)
@@ -550,13 +577,13 @@ struct ContentView: View {
                     Button {
                         viewModel.sendMessage()
                     } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 24))
+                        Image(systemName: viewModel.isMediaMode ? "wand.and.stars.inverse" : "arrow.up.circle.fill")
+                            .font(.system(size: viewModel.isMediaMode ? 20 : 24))
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(canSend ? Color.accentColor : Color.secondary)
                     .disabled(!canSend)
-                    .help("Send message")
+                    .help(viewModel.isMediaMode ? "Generate Image" : "Send message")
                 }
             }
         }
@@ -2112,9 +2139,32 @@ struct HelpSheetView: View {
                         .padding(6)
                     }
 
-                    GroupBox("External MCP Servers & Swift .gguf Trainer (⇧⌘T)") {
+                    GroupBox("AI Image Generation, Media Mode & Media Manager (⇧⌘I)") {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("• Add external MCP (Model Context Protocol) servers in Settings (⌘,) → External MCP Servers, then pick them from the top Model dropdown to chat directly with the model they serve and run remote MCP tools.")
+                            Text("• Click the Media icon right next to the top Model dropdown to switch into Media Generation Mode: the Model picker automatically switches to Image Models (Nano Banana 3/2/Pro, Local Metal Diffusion, and Remote MCP Servers), the right panel switches to Media Controls, and prompts generate images straight into the chat.")
+                            Text("• Open Tools → Media → Manager… (⇧⌘I) to generate, browse, search, copy, attach, or double-click any image to view it full-screen in the lightbox or macOS Preview.")
+                            Text("• Chat and sub-conversation agents can also call the generate_image tool automatically (with Nano Banana 3, Local Metal Diffusion via sd-cli, or remote MCP servers).")
+                        }
+                        .font(.callout)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(6)
+                    }
+
+                    GroupBox("Sub-Conversations, Cross-Model Handoff & Workspace Memory") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("• Double-click any assistant response to open a threaded Sub-Conversation within the full context of the main chat, with its own model switcher and full agent tool support.")
+                            Text("• Switching between Local Metal, Gemini, ChatGPT, Claude, or External MCP models mid-chat preserves the entire conversation, attachments, and tool results seamlessly.")
+                            Text("• Local AI automatically remembers your last conversation, open sub-chat, selected model, active folder tab, panel layout, working directory, and unsent draft across restarts.")
+                        }
+                        .font(.callout)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(6)
+                    }
+
+                    GroupBox("Built-in & External MCP Servers + Swift .gguf Trainer (⇧⌘T)") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("• Enable the 100% Swift Built-in MCP Server in Settings (⌘,) or run `local-ai --serve-mcp` on macOS or Linux/ARM64 to serve chat (`/v1/chat/completions`), MCP JSON-RPC (`/mcp`), and remote image generation (`/v1/images/generations`).")
+                            Text("• Add external MCP servers in Settings (⌘,) → External MCP Servers, then pick them from the top Model dropdown (or Media Mode picker) to chat or generate images remotely.")
                             Text("• Open Tools → LLM → Train… (⇧⌘T) to launch the 100% native Swift .gguf Studio window, train your own Llama-architecture .gguf from text, .jsonl, Memory, or Chat History, and load it directly on Apple Silicon Metal.")
                         }
                         .font(.callout)
@@ -2124,6 +2174,7 @@ struct HelpSheetView: View {
 
                     GroupBox("Keyboard Shortcuts") {
                         Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 6) {
+                            ShortcutRow(keys: "⇧ ⌘ I", desc: "Open Media Manager Window (Tools → Media → Manager)")
                             ShortcutRow(keys: "⇧ ⌘ T", desc: "Open Swift .gguf Trainer Window (Tools → LLM → Train)")
                             ShortcutRow(keys: "⌘ \\", desc: "Show / Hide Conversations & Folders Sidebar")
                             ShortcutRow(keys: "⌥ ⌘ \\", desc: "Show / Hide Right Model Controls Panel")
@@ -2753,11 +2804,103 @@ private struct RenameSessionSheet: View {
 
 // MARK: - Right Inspector Panel (Live Model-Specific Controls)
 
+struct MediaModeModelMenu: View {
+    @ObservedObject var viewModel: ChatViewModel
+    @ObservedObject var media: MediaManagerViewModel
+    @ObservedObject var externalAPIs: ExternalAPISettingsStore
+    @ObservedObject var mcpStore: MCPSettingsStore
+    var onOpenMediaManager: () -> Void
+
+    var body: some View {
+        Menu {
+            Section("Cloud Image Models (Google Gemini)") {
+                ForEach([ImageGenerationBackend.nanoBanana3, .nanoBanana2, .nanoBananaPro]) { b in
+                    Button {
+                        media.selectedBackend = b
+                    } label: {
+                        HStack {
+                            Text("\(b.shortName)\(externalAPIs.hasKey(for: .gemini) ? "" : " (Add Gemini Key)")")
+                            if media.selectedBackend == b {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            }
+
+            Section("Local Metal Diffusion (Offline)") {
+                if media.availableLocalModels.isEmpty {
+                    Button("Download Local Image Model…") {
+                        onOpenMediaManager()
+                    }
+                } else {
+                    ForEach(media.availableLocalModels, id: \.self) { url in
+                        Button {
+                            media.selectedBackend = .localMetal
+                            media.selectedLocalModelURL = url
+                            if url.lastPathComponent.lowercased().contains("turbo") {
+                                media.localSteps = 4
+                            }
+                        } label: {
+                            HStack {
+                                Text(url.lastPathComponent)
+                                if media.selectedBackend == .localMetal && media.selectedLocalModelURL == url {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Section("External MCP Servers (Remote Image Gen)") {
+                if mcpStore.servers.isEmpty {
+                    Button("Add External MCP Server…") {
+                        viewModel.showSettingsSheet = true
+                    }
+                } else {
+                    ForEach(mcpStore.servers) { srv in
+                        Button {
+                            media.selectedBackend = .mcpServer
+                            media.selectedMCPServerID = srv.id
+                        } label: {
+                            HStack {
+                                Text(srv.name)
+                                if media.selectedBackend == .mcpServer && (media.selectedMCPServerID ?? mcpStore.servers.first?.id) == srv.id {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Divider()
+
+            Button("Open Media Manager… (⇧⌘I)") {
+                onOpenMediaManager()
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: media.selectedBackend == .mcpServer ? "server.rack" : (media.selectedBackend.isCloud ? "sparkles" : "photo.artframe"))
+                Text(viewModel.activeMediaModelDisplayName)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .frame(maxWidth: 230)
+        }
+        .menuStyle(.borderedButton)
+        .help("Select Image Generation model (Nano Banana 3, Local Metal Diffusion, or MCP Server)")
+    }
+}
+
 struct ModelInspectorView: View {
     @ObservedObject var viewModel: ChatViewModel
     @ObservedObject var voice: VoiceController
     @ObservedObject var externalAPIs: ExternalAPISettingsStore
     @ObservedObject var mcpStore: MCPSettingsStore
+    @ObservedObject var media: MediaManagerViewModel
+    @Environment(\.openWindow) private var openWindow
 
     @State private var customCloudModelInput: String = ""
     @State private var tokenUsageScope: Int = 0   // 0 = All-Time, 1 = Session
@@ -2767,9 +2910,9 @@ struct ModelInspectorView: View {
         VStack(spacing: 0) {
             // Header
             HStack(spacing: 6) {
-                Image(systemName: "slider.horizontal.3")
+                Image(systemName: viewModel.isMediaMode ? "wand.and.stars" : "slider.horizontal.3")
                     .foregroundStyle(Color.accentColor)
-                Text("Model Controls")
+                Text(viewModel.isMediaMode ? "Media Controls" : "Model Controls")
                     .font(.headline)
                 Spacer()
                 Button {
@@ -2781,7 +2924,7 @@ struct ModelInspectorView: View {
                         .font(.caption)
                 }
                 .buttonStyle(.borderless)
-                .help("Hide Model Controls Panel (⌥⌘\\)")
+                .help("Hide Controls Panel (⌥⌘\\)")
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
@@ -2789,6 +2932,10 @@ struct ModelInspectorView: View {
             Divider()
 
             ScrollView {
+                if viewModel.isMediaMode {
+                    mediaControlsPanel
+                        .padding(12)
+                } else {
                 VStack(alignment: .leading, spacing: 14) {
                     // 1. Active Model Card & Cloud Model Selector
                     activeModelSection
@@ -2812,11 +2959,197 @@ struct ModelInspectorView: View {
                     quickTogglesSection
                 }
                 .padding(12)
+                }
             }
         }
         .background(Color(nsColor: .windowBackgroundColor))
-        .onAppear { syncCloudModelInput() }
+        .onAppear {
+            syncCloudModelInput()
+            media.refreshLocalModels()
+            media.refreshLibrary()
+        }
         .onChange(of: viewModel.activeSelection) { syncCloudModelInput() }
+    }
+
+    @ViewBuilder
+    private var mediaControlsPanel: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            GroupBox("Image Backend & Model") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Picker("Backend", selection: $media.selectedBackend) {
+                        ForEach(ImageGenerationBackend.allCases) { b in
+                            Text(b.displayName).tag(b)
+                        }
+                    }
+                    .labelsHidden()
+
+                    if media.selectedBackend == .localMetal {
+                        if media.availableLocalModels.isEmpty {
+                            Text("No local image models installed yet.")
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                            Button("Open Media Manager to Download…") {
+                                openWindow(id: "media-manager")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        } else {
+                            Picker("Local Model", selection: $media.selectedLocalModelURL) {
+                                ForEach(media.availableLocalModels, id: \.self) { url in
+                                    Text(url.lastPathComponent).tag(Optional(url))
+                                }
+                            }
+                            .labelsHidden()
+                        }
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(media.sdCLIAvailable ? Color.green : Color.orange)
+                                .frame(width: 7, height: 7)
+                            Text(media.sdCLIAvailable ? "Metal sd-cli ready" : "sd-cli not found")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if media.selectedBackend == .mcpServer {
+                        if mcpStore.servers.isEmpty {
+                            Text("No External MCP servers configured.")
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                            Button("Configure MCP Server…") {
+                                viewModel.showSettingsSheet = true
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        } else {
+                            Picker("MCP Server", selection: Binding(
+                                get: { media.selectedMCPServerID ?? mcpStore.servers.first?.id },
+                                set: { media.selectedMCPServerID = $0 }
+                            )) {
+                                ForEach(mcpStore.servers) { srv in
+                                    Text(srv.name).tag(Optional(srv.id))
+                                }
+                            }
+                            .labelsHidden()
+                            if let srv = media.selectedMCPServer() {
+                                let st = mcpStore.statuses[srv.id]
+                                HStack(spacing: 6) {
+                                    Circle()
+                                        .fill(st?.supportsImageGeneration == true ? Color.green : Color.secondary)
+                                        .frame(width: 7, height: 7)
+                                    Text(st?.supportsImageGeneration == true
+                                         ? "MCP image gen ready (\(st?.discoveredImageModels.first ?? "sd-cli"))"
+                                         : "Remote MCP `/v1/images/generations`")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                        }
+                    } else {
+                        let hasKey = externalAPIs.hasKey(for: .gemini)
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(hasKey ? Color.green : Color.orange)
+                                .frame(width: 7, height: 7)
+                            Text(hasKey ? "Gemini key ready (`\(media.selectedBackend.rawValue)`)" : "Add Gemini API key in Settings (⌘,)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(6)
+            }
+
+            GroupBox("Generation Parameters") {
+                VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Aspect Ratio")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Picker("Aspect Ratio", selection: $media.selectedAspectRatio) {
+                            ForEach(ImageAspectRatio.allCases) { r in
+                                Text(r.label).tag(r)
+                            }
+                        }
+                        .labelsHidden()
+                    }
+
+                    if media.selectedBackend == .localMetal {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack {
+                                Text("Sampling Steps")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Text("\(Int(media.localSteps))")
+                                    .font(.caption.monospacedDigit())
+                            }
+                            Slider(value: $media.localSteps, in: 4...30, step: 1)
+                        }
+                    } else if media.selectedBackend == .mcpServer {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Base Resolution")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Picker("Resolution", selection: $media.mcpResolution) {
+                                Text("256 px (Fast)").tag(256)
+                                Text("384 px (Balanced)").tag(384)
+                                Text("512 px (Detailed)").tag(512)
+                            }
+                            .labelsHidden()
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack {
+                                Text("Sampling Steps")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Text("\(Int(media.mcpSteps))")
+                                    .font(.caption.monospacedDigit())
+                            }
+                            Slider(value: $media.mcpSteps, in: 4...20, step: 1)
+                        }
+                    }
+
+                    if media.selectedBackend == .localMetal || media.selectedBackend == .mcpServer {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Negative Prompt")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            TextField("e.g. blurry, watermark, low quality", text: $media.negativePromptText)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.caption)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(6)
+            }
+
+            GroupBox("Media Library (\(media.items.count))") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Button {
+                        openWindow(id: "media-manager")
+                    } label: {
+                        Label("Open Media Manager (⇧⌘I)", systemImage: "photo.stack")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+
+                    Button {
+                        viewModel.isMediaMode = false
+                    } label: {
+                        Label("Return to Chat Mode", systemImage: "bubble.left.and.bubble.right")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(6)
+            }
+        }
     }
 
     private func syncCloudModelInput() {

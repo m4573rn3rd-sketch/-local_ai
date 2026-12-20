@@ -213,6 +213,22 @@ enum LocalTools {
         case quit
     }
 
+    static func isErrorResult(_ resultStr: String, summary: String) -> Bool {
+        let lowerSum = summary.lowercased()
+        if lowerSum.hasPrefix("error:") || lowerSum.hasPrefix("not found:") || lowerSum.contains("failed:") {
+            return true
+        }
+        if lowerSum.hasPrefix("exit ") && !lowerSum.hasPrefix("exit 0") {
+            return true
+        }
+        if let data = resultStr.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if obj["error"] != nil { return true }
+            if let code = obj["exit_code"] as? Int, code != 0 { return true }
+        }
+        return false
+    }
+
     static func truncate(_ text: String, limit: Int = maxOutputChars) -> String {
         guard text.count > limit else { return text }
         let extra = text.count - limit
@@ -436,9 +452,15 @@ enum LocalTools {
         let rawPath = (args["path"] as? String) ?? ""
         let content = (args["content"] as? String) ?? ""
         let url = expandPath(rawPath)
+        let parentDir = url.deletingLastPathComponent()
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: parentDir.path, isDirectory: &isDir), !isDir.boolValue {
+            let msg = "Cannot create directory '\(parentDir.path)' because a regular file already exists at that path. Remove or rename that file first."
+            return (jsonString(["error": msg]), "error: \(msg)")
+        }
         do {
             try FileManager.default.createDirectory(
-                at: url.deletingLastPathComponent(),
+                at: parentDir,
                 withIntermediateDirectories: true
             )
             try content.write(to: url, atomically: true, encoding: .utf8)
