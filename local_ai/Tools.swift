@@ -10,14 +10,13 @@ enum LocalTools {
 
     static let systemAddendum = """
 
-    You have access to local tools on this macOS computer (run_command, read_file, write_file, list_dir, \
+    You have optional local tools on this macOS computer (run_command, read_file, write_file, list_dir, \
     save_memory, read_memory, list_memories, forget_memory). \
-    Tool calls require the user's approval unless auto-approved. \
-    You also have persistent Markdown (.md) memory stored in ~/Documents/LocalAI/memory/ (default file MEMORY.md). \
-    When the user asks you to remember something, shares lasting personal preferences, project details, or asks to create a memory note, \
-    call save_memory with a concise entry (and an optional topic name to create/update <topic>.md). \
-    Use read_memory or list_memories to recall saved topic notes, and forget_memory to remove outdated facts. \
-    Keep commands safe, concise, and focused on the user's request.
+    CRITICAL RULES:
+    - For greetings ("hi", "hello") and general knowledge questions (science, history, math, coding explanations), answer directly in plain text WITHOUT calling any tools.
+    - ONLY call save_memory when the user explicitly asks you to remember something or shares a real personal preference/fact. NEVER invent or save placeholder text.
+    - ONLY call read_memory or list_memories when the user specifically asks about saved memory notes (existing memory is already provided below when present).
+    - Keep commands safe, concise, and focused on the user's request.
     """
 
     static let schema: [[String: Any]] = [
@@ -449,7 +448,19 @@ enum LocalTools {
     }
 
     private static func saveMemory(args: [String: Any], store: MemoryStore) -> (String, String) {
-        let entry = (args["entry"] as? String) ?? ""
+        let entry = ((args["entry"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = entry.lowercased()
+        let isPlaceholder = lower.isEmpty
+            || lower == "your detailed entry here."
+            || lower == "your detailed entry here"
+            || lower.contains("placeholder")
+            || lower == "additional details to add to the memory note."
+        if isPlaceholder {
+            return (
+                jsonString(["error": "Skipped saving placeholder memory entry. Only save real facts requested by the user."]),
+                "skipped placeholder entry"
+            )
+        }
         let topic = args["topic"] as? String
         do {
             let url = try store.appendEntry(topic: topic, entry: entry)
@@ -468,6 +479,14 @@ enum LocalTools {
         let topic = args["topic"] as? String
         do {
             let url = try store.resolveFileURL(topic: topic)
+            if !FileManager.default.fileExists(atPath: url.path) {
+                let payload: [String: Any] = [
+                    "file": url.lastPathComponent,
+                    "content": "",
+                    "note": "No memory saved yet. Reply directly to the user without saving placeholder text."
+                ]
+                return (jsonString(payload), "\(url.lastPathComponent) is empty")
+            }
             let content = try store.read(topic: topic)
             let payload: [String: Any] = [
                 "file": url.lastPathComponent,

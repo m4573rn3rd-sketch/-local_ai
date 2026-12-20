@@ -5,9 +5,10 @@ struct ToolCallItem {
     var type: String
     var name: String
     var arguments: String
+    var thoughtSignature: String? = nil
 
     func toJSON() -> [String: Any] {
-        [
+        var obj: [String: Any] = [
             "id": id,
             "type": type,
             "function": [
@@ -15,6 +16,10 @@ struct ToolCallItem {
                 "arguments": arguments
             ]
         ]
+        if let sig = thoughtSignature, !sig.isEmpty {
+            obj["thought_signature"] = sig
+        }
+        return obj
     }
 }
 

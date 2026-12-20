@@ -455,7 +455,7 @@ final class ChatViewModel: ObservableObject {
                 role: role,
                 content: pm.content,
                 thinking: pm.thinking,
-                stats: pm.stats,
+                stats: Self.stripANSI(pm.stats),
                 toolName: pm.toolName
             )
         }
@@ -754,7 +754,15 @@ final class ChatViewModel: ObservableObject {
         }
     }
 
+    private static func stripANSI(_ text: String) -> String {
+        text.replacingOccurrences(of: #"\u{001B}\[[0-9;]*[A-Za-z]"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private func runConversationTurn(localEngine: NativeLlamaActor?, externalProvider: ExternalAPIProvider?) async {
+        var executedToolSignatures: Set<String> = []
+        var autoMemoryRounds = 0
+
         for _ in 0..<LocalTools.maxToolRounds {
             if Task.isCancelled { return }
 
@@ -814,7 +822,7 @@ final class ChatViewModel: ObservableObject {
                 if let idx = messages.firstIndex(where: { $0.id == assistantID }) {
                     messages[idx].content = res.content
                     messages[idx].thinking = res.thinking
-                    messages[idx].stats = formatStats(timings: res.timings).trimmingCharacters(in: .whitespaces)
+                    messages[idx].stats = Self.stripANSI(formatStats(timings: res.timings))
                     if res.content.isEmpty && res.thinking.isEmpty && !res.toolCalls.isEmpty {
                         messages.remove(at: idx)
                     }
@@ -834,6 +842,26 @@ final class ChatViewModel: ObservableObject {
                         apiMessages.append(["role": "assistant", "content": res.content])
                     }
                     return
+                }
+
+                // Anti-loop circuit breaker: stop if a small model repeats the exact same tool call
+                // or triggers excessive auto-approved memory tool calls in a single user turn.
+                let allDuplicate = res.toolCalls.allSatisfy { tc in
+                    executedToolSignatures.contains("\(tc.name)|\(tc.arguments)")
+                }
+                let allMemoryTools = res.toolCalls.allSatisfy { LocalTools.memoryToolNames.contains($0.name) }
+                if allDuplicate || (allMemoryTools && autoMemoryRounds >= 2) {
+                    voice.flushStreamingSpeech()
+                    if !res.content.isEmpty {
+                        apiMessages.append(["role": "assistant", "content": res.content])
+                    }
+                    return
+                }
+                if allMemoryTools {
+                    autoMemoryRounds += 1
+                }
+                for tc in res.toolCalls {
+                    executedToolSignatures.insert("\(tc.name)|\(tc.arguments)")
                 }
 
                 var assistantAPI: [String: Any] = [

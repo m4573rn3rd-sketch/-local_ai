@@ -81,7 +81,8 @@ enum QwenChatFormatter {
 
     private static func buildSystemWithTools(baseSystem: String, tools: [[String: Any]]?) -> String {
         guard let tools, !tools.isEmpty else { return baseSystem }
-        var out = "# Tools\n\nYou have access to the following functions:\n\n<tools>"
+        var out = baseSystem.isEmpty ? "" : "\(baseSystem)\n\n"
+        out += "# Optional Tools\n\nOnly call a function if the user's request clearly needs one. Otherwise reply normally in plain text.\n\n<tools>"
         for tool in tools {
             if let data = try? JSONSerialization.data(withJSONObject: tool, options: [.sortedKeys]),
                let json = String(data: data, encoding: .utf8) {
@@ -90,9 +91,6 @@ enum QwenChatFormatter {
         }
         out += "\n</tools>\n\n"
         out += toolInstructions
-        if !baseSystem.isEmpty {
-            out += "\n\n\(baseSystem)"
-        }
         return out
     }
 

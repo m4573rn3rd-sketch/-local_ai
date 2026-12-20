@@ -294,12 +294,16 @@ enum ExternalAPIClient {
                             argsObj = [:]
                         }
                         if !name.isEmpty {
-                            parts.append([
+                            var fcPart: [String: Any] = [
                                 "functionCall": [
                                     "name": name,
                                     "args": argsObj
                                 ]
-                            ])
+                            ]
+                            if let sig = tc["thought_signature"] as? String, !sig.isEmpty {
+                                fcPart["thoughtSignature"] = sig
+                            }
+                            parts.append(fcPart)
                         }
                     }
                 }
@@ -616,11 +620,14 @@ enum ExternalAPIClient {
                     } else {
                         argsStr = "{}"
                     }
+                    let thoughtSig = (part["thoughtSignature"] as? String) ?? (part["thought_signature"] as? String)
+                    let callID = (fnCall["id"] as? String) ?? "gemini_\(UUID().uuidString.prefix(8))"
                     toolCalls.append(ToolCallItem(
-                        id: "gemini_\(UUID().uuidString.prefix(8))",
+                        id: callID,
                         type: "function",
                         name: name,
-                        arguments: argsStr
+                        arguments: argsStr,
+                        thoughtSignature: thoughtSig
                     ))
                 }
             }

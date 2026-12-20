@@ -106,6 +106,24 @@ final class MemoryStoreTests: XCTestCase {
         )
         let forgetObj = try decodeJSON(forgetRes)
         XCTAssertEqual(forgetObj["removed_lines"] as? Int, 1)
+
+        // Placeholder memory entries are rejected and missing memory files return empty content cleanly
+        let (phRes, _) = LocalTools.execute(
+            name: "save_memory",
+            args: ["entry": "Your detailed entry here."],
+            memoryStore: store
+        )
+        let phObj = try decodeJSON(phRes)
+        XCTAssertNotNil(phObj["error"])
+
+        let (missingRes, _) = LocalTools.execute(
+            name: "read_memory",
+            args: ["topic": "nonexistent"],
+            memoryStore: store
+        )
+        let missingObj = try decodeJSON(missingRes)
+        XCTAssertEqual(missingObj["content"] as? String, "")
+        XCTAssertNil(missingObj["error"])
     }
 
     func testChatHistorySessionsToolLogAndImportExport() throws {
