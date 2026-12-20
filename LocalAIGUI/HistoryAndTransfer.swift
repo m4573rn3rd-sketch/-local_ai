@@ -219,6 +219,98 @@ enum SidebarFolderFilter: Hashable {
     case folder(UUID)
 }
 
+/// Persists where the user was last working so Local AI reopens right where they left off:
+/// active conversation, open sub-conversation, selected model/backend, sidebar folder tab,
+/// panel layout, working directory, and unsent draft.
+struct WorkspaceSessionState: Codable, Equatable {
+    var lastSessionID: UUID? = nil
+    var lastSubchatParentID: UUID? = nil
+    var lastModelKind: String? = nil         // "local", "external", or "mcp"
+    var lastModelIdentifier: String? = nil   // GGUF file path, provider rawValue, or MCP server UUID
+    var lastFolderFilterKind: String? = nil  // "all", "unfiled", or "folder"
+    var lastFolderID: UUID? = nil
+    var showSidebar: Bool = true
+    var showInspector: Bool = true
+    var workingDirectoryPath: String? = nil
+    var lastDraftText: String = ""
+    var updatedAt: Date = Date()
+
+    enum CodingKeys: String, CodingKey {
+        case lastSessionID, lastSubchatParentID, lastModelKind, lastModelIdentifier
+        case lastFolderFilterKind, lastFolderID, showSidebar, showInspector
+        case workingDirectoryPath, lastDraftText, updatedAt
+    }
+
+    init(
+        lastSessionID: UUID? = nil,
+        lastSubchatParentID: UUID? = nil,
+        lastModelKind: String? = nil,
+        lastModelIdentifier: String? = nil,
+        lastFolderFilterKind: String? = nil,
+        lastFolderID: UUID? = nil,
+        showSidebar: Bool = true,
+        showInspector: Bool = true,
+        workingDirectoryPath: String? = nil,
+        lastDraftText: String = "",
+        updatedAt: Date = Date()
+    ) {
+        self.lastSessionID = lastSessionID
+        self.lastSubchatParentID = lastSubchatParentID
+        self.lastModelKind = lastModelKind
+        self.lastModelIdentifier = lastModelIdentifier
+        self.lastFolderFilterKind = lastFolderFilterKind
+        self.lastFolderID = lastFolderID
+        self.showSidebar = showSidebar
+        self.showInspector = showInspector
+        self.workingDirectoryPath = workingDirectoryPath
+        self.lastDraftText = lastDraftText
+        self.updatedAt = updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        lastSessionID = try c.decodeIfPresent(UUID.self, forKey: .lastSessionID)
+        lastSubchatParentID = try c.decodeIfPresent(UUID.self, forKey: .lastSubchatParentID)
+        lastModelKind = try c.decodeIfPresent(String.self, forKey: .lastModelKind)
+        lastModelIdentifier = try c.decodeIfPresent(String.self, forKey: .lastModelIdentifier)
+        lastFolderFilterKind = try c.decodeIfPresent(String.self, forKey: .lastFolderFilterKind)
+        lastFolderID = try c.decodeIfPresent(UUID.self, forKey: .lastFolderID)
+        showSidebar = try c.decodeIfPresent(Bool.self, forKey: .showSidebar) ?? true
+        showInspector = try c.decodeIfPresent(Bool.self, forKey: .showInspector) ?? true
+        workingDirectoryPath = try c.decodeIfPresent(String.self, forKey: .workingDirectoryPath)
+        lastDraftText = try c.decodeIfPresent(String.self, forKey: .lastDraftText) ?? ""
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+    }
+}
+
+final class WorkspaceStateStore {
+    let fileURL: URL
+
+    init(directory: URL) {
+        self.fileURL = directory.standardizedFileURL.appendingPathComponent("workspace_state.json")
+    }
+
+    func load() -> WorkspaceSessionState? {
+        guard let data = try? Data(contentsOf: fileURL),
+              let state = try? JSONDecoder().decode(WorkspaceSessionState.self, from: data) else {
+            return nil
+        }
+        return state
+    }
+
+    func save(_ state: WorkspaceSessionState) {
+        do {
+            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try encoder.encode(state)
+            try data.write(to: fileURL, options: .atomic)
+        } catch {
+            // Non-fatal persistence error
+        }
+    }
+}
+
 struct SavedChatSession: Codable, Identifiable, Equatable {
     var id: UUID = UUID()
     var title: String
