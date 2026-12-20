@@ -1,23 +1,44 @@
 # local_ai
 
-Native **Swift macOS GUI app (`LocalAI.app`) + Command Line Tool (`local-ai`)** powered directly in-process by `llama.cpp` (`Frameworks/llama.xcframework`) on Apple Silicon Metal — no background `llama-server` required.
+Native **Swift macOS GUI app (`LocalAI.app`) + Command Line Tool (`local-ai`)** powered directly in-process by `llama.cpp` (`Frameworks/llama.xcframework`) on Apple Silicon Metal — no background `llama-server` required — with confirmation-gated local tools and persistent **Markdown (`.md`) memory**.
+
+> **Full Documentation:** See the [local_ai GitHub Wiki](https://github.com/m4573rn3rd-sketch/-local_ai/wiki) for detailed guides on the Markdown Memory System, Local Tools & Safety, CLI Reference, and Building from Source.
+
+## Screenshots
+
+### Native macOS App (`LocalAI.app`)
+![LocalAI.app Chat Window on Apple Silicon Metal](docs/screenshots/localai-chat.png)
+
+### Persistent Markdown (`.md`) Memory Manager (`⌘M`)
+![LocalAI Markdown Memory Manager](docs/screenshots/localai-memory.png)
+
+### Command Line Interface (`local-ai`)
+![local-ai CLI with Markdown Memory](docs/screenshots/localai-cli.png)
+
+## Features
+
+- **In-Process Apple Silicon Metal Engine** — Links `Frameworks/llama.xcframework` directly (`NativeLlamaEngine.swift`) with Flash Attention, `q8_0` KV cache, and prefix-cache reuse.
+- **Native SwiftUI macOS App (`LocalAI.app`)** — Model picker, Open GGUF dialog, Thinking toggle, Tools toggle, live streaming tokens/sec stats, and native tool-approval sheets.
+- **Persistent Markdown (`.md`) Memory** — Saves human-readable dated notes in `~/Documents/LocalAI/memory/` (`MEMORY.md` + custom topic `.md` files). Auto-injected into every new conversation, editable live via **`⌘M`** in `LocalAI.app` or `/memory`, `/remember`, and `/forget` in `local-ai`.
+- **Confirmation-Gated Local Tools** — `run_command`, `read_file`, `write_file`, `list_dir`, plus sandboxed memory tools (`save_memory`, `read_memory`, `list_memories`, `forget_memory`).
+- **40 XCTest Unit & Regression Tests** — Fast (<0.2s) test suite covering CLI parsing, tool execution, Markdown memory, Qwen3.5 formatting, and SSE streaming.
 
 ## Open, Run & Test in Xcode
 
 Open `local_ai.xcodeproj` in Xcode (`open ~/Code/local_ai/local_ai.xcodeproj`) and choose a scheme:
 
-- **`LocalAIGUI` + `⌘R`** — launches the native SwiftUI macOS chat app (`LocalAI.app`) with model picker, thinking toggle, tools toggle, streaming output, and native tool-approval sheets.
+- **`LocalAIGUI` + `⌘R`** — launches `LocalAI.app` with model picker, thinking toggle, tools toggle, Markdown Memory manager (`⌘M`), and native tool-approval sheets.
 - **`local_ai` + `⌘R`** — builds the Swift CLI (`local-ai`) and launches it in a clean Terminal window.
 - **`local_ai (LLDB)` + `⌘R`** — runs the CLI inside Xcode's debug console with LLDB breakpoints.
-- **`⌘U` (any scheme)** — runs all 34 XCTest unit & regression tests (~0.2s, no GPU model needed).
+- **`⌘U` (any scheme)** — runs all **40 XCTest** unit & regression tests (~0.2s, no GPU model needed).
 
 ## Build & Install from Terminal
 
 ```sh
 cd ~/Code/local_ai
 
-# Run all tests
-xcodebuild test -project local_ai.xcodeproj -scheme LocalAIGUI -destination 'platform=macOS,arch=arm64'
+# Run all 40 tests
+xcodebuild test -project local_ai.xcodeproj -scheme local_ai -destination 'platform=macOS,arch=arm64'
 
 # Build & install LocalAI.app (GUI)
 xcodebuild -project local_ai.xcodeproj -scheme LocalAIGUI -configuration Release -destination 'platform=macOS,arch=arm64' -derivedDataPath build build
@@ -38,11 +59,13 @@ rm -rf build
 - `local_ai/` — Shared Swift engine & CLI:
   - `NativeLlamaEngine.swift` — In-process Swift `actor` over `import llama` with Metal, Flash Attention, `q8_0` KV cache, and prefix-cache reuse
   - `QwenChatFormatter.swift` — Qwen3.5 / ChatML prompt builder, streaming `<think>` splitter, and `<tool_call>` XML/JSON parser
-  - `Tools.swift` — Local tools (`run_command`, `read_file`, `write_file`, `list_dir`) with previews and confirmation prompts
+  - `MemoryStore.swift` — Persistent Markdown (`.md`) memory store (`~/Documents/LocalAI/memory/`) with path-traversal protection and context-window truncation guard
+  - `Tools.swift` — Local tools (`run_command`, `read_file`, `write_file`, `list_dir`, `save_memory`, `read_memory`, `list_memories`, `forget_memory`) with previews and confirmation prompts
   - `CLIOptions.swift` — CLI argument parser, `ModelStore`, `ConversationStore`, and `TurnRunner`
   - `ChatClient.swift` — Optional HTTP SSE backend (`--url`)
-  - `LocalAI.swift` — `@main` CLI entry point, REPL, and signal handling
-- `local_aiTests/` — 34 XCTests (`CLIOptionsTests`, `ToolsTests`, `ChatClientTests`, `QwenChatFormatterTests`, `AgentAndServerTests`)
+  - `LocalAI.swift` — `@main` CLI entry point, REPL, slash commands, and signal handling
+- `local_aiTests/` — **40 XCTests** (`CLIOptionsTests`, `ToolsTests`, `MemoryStoreTests`, `ChatClientTests`, `QwenChatFormatterTests`, `AgentAndServerTests`)
+- `docs/screenshots/` — Retina screenshots used in this README and the GitHub Wiki
 
 ## CLI Usage
 
@@ -66,4 +89,8 @@ cat README.md | local-ai "Summarize this file"
 local-ai --list-models
 ```
 
-Inside interactive chat, type `/help` for commands (`/clear`, `/system`, `/tools on|off`, `/think on|off|hide`, `/temp`, `/models`, `/save`, `exit`), or press `Control+C` to stop generation.
+Inside interactive chat, type `/help` for commands (`/clear`, `/system`, `/tools on|off`, `/think on|off|hide`, `/temp`, `/models`, `/memory [topic|open]`, `/remember <note>`, `/forget <text>`, `/save [file.md]`, `exit`), or press `Control+C` to stop generation.
+
+## Developer
+
+Brandon McClain (<m4573rn3rd@gmail.com>) — [github.com/m4573rn3rd-sketch/-local_ai](https://github.com/m4573rn3rd-sketch/-local_ai)

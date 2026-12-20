@@ -345,7 +345,7 @@ private struct ToolApprovalSheet: View {
     }
 }
 
-private struct MemoryManagerSheet: View {
+struct MemoryManagerSheet: View {
     @ObservedObject var viewModel: ChatViewModel
     @Environment(\.dismiss) private var dismiss
 

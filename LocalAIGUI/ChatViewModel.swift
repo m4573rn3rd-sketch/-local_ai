@@ -46,7 +46,7 @@ final class ChatViewModel: ObservableObject {
     @Published var temperature: Double = 0.7
     @Published var pendingApproval: PendingToolApproval?
 
-    let memoryStore = MemoryStore.shared
+    let memoryStore: MemoryStore
     private let modelsDir = expandPath("~/Downloads/source/llm_modles")
     private let baseSystemPrompt = "You are a helpful, concise, and accurate local AI assistant."
     private var engine: NativeLlamaActor?
@@ -54,14 +54,17 @@ final class ChatViewModel: ObservableObject {
     private var approvedTools: Set<String> = []
     private var activeTask: Task<Void, Never>?
 
-    init() {
+    init(memoryStore: MemoryStore = .shared, autoLoadModel: Bool = true) {
+        self.memoryStore = memoryStore
         refreshMemoryFiles()
         apiMessages = [ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: enableTools, memoryStore: memoryStore)]
         refreshModels()
-        if let initial = selectedModelURL {
-            loadModel(url: initial)
-        } else {
-            modelStatus = "No .gguf model found — click Open GGUF"
+        if autoLoadModel {
+            if let initial = selectedModelURL {
+                loadModel(url: initial)
+            } else {
+                modelStatus = "No .gguf model found — click Open GGUF"
+            }
         }
     }
 
