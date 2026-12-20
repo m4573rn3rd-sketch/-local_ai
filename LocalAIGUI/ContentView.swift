@@ -2289,7 +2289,7 @@ struct HelpSheetView: View {
                     GroupBox("Folders & Conversation Sidebar (⌘\\)") {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("• Use the left sidebar to switch between saved chats, filter by folder tabs (All, Unfiled, or custom folders), search messages, and sort by Newest, Oldest, Title, or Message Count.")
-                            Text("• Create folders with the + Folder button (or ⇧⌘N), drag any conversation straight onto a folder tab to organize it, or right-click any conversation to Move, Pin, Rename, Export, or Delete.")
+                            Text("• Create folders with the + Folder button (or ⇧⌘N), double-click or right-click any folder tab to rename it or set a custom tab color, drag any conversation straight onto a folder tab to organize it, or right-click any conversation to Move, Pin, Rename, Export, or Delete.")
                             Text("• Clicking New Chat while a folder tab is selected automatically places the new conversation inside that folder.")
                         }
                         .font(.callout)
@@ -2467,11 +2467,14 @@ struct ConversationSidebarView: View {
                             title: folder.name,
                             icon: folder.icon,
                             count: viewModel.sessionCount(for: .folder(folder.id)),
+                            tintColor: folderTintColor(from: folder.colorHex),
                             isSelected: viewModel.selectedFolderFilter == .folder(folder.id),
                             acceptsDrop: true,
                             onSelect: { viewModel.selectedFolderFilter = .folder(folder.id) },
+                            onDoubleClick: { editingFolder = folder },
                             onDropSessionID: { id in viewModel.moveSession(id: id, toFolder: folder.id) }
                         )
+                        .help("Click to filter • Double-click or right-click to rename & set tab color")
                         .contextMenu {
                             Button {
                                 viewModel.clearConversation(inFolder: folder.id)
@@ -2481,7 +2484,38 @@ struct ConversationSidebarView: View {
                             Button {
                                 editingFolder = folder
                             } label: {
-                                Label("Rename Folder…", systemImage: "pencil")
+                                Label("Rename & Edit Tab…", systemImage: "pencil")
+                            }
+                            Menu {
+                                Button {
+                                    viewModel.setFolderColor(id: folder.id, colorHex: nil)
+                                } label: {
+                                    HStack {
+                                        Text("Default Accent")
+                                        if folder.colorHex == nil {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                                Divider()
+                                ForEach(FolderTabColorPreset.presets) { preset in
+                                    Button {
+                                        viewModel.setFolderColor(id: folder.id, colorHex: preset.hex)
+                                    } label: {
+                                        HStack {
+                                            Text(preset.name)
+                                            if folder.colorHex?.uppercased() == preset.hex.uppercased() {
+                                                Image(systemName: "checkmark")
+                                            }
+                                        }
+                                    }
+                                }
+                                Divider()
+                                Button("Custom Color…") {
+                                    editingFolder = folder
+                                }
+                            } label: {
+                                Label("Tab Color", systemImage: "paintpalette")
                             }
                             Divider()
                             Button(role: .destructive) {
@@ -2490,6 +2524,22 @@ struct ConversationSidebarView: View {
                                 Label("Delete Folder (Keep Chats)", systemImage: "trash")
                             }
                         }
+                    }
+
+                    if case .folder(let activeID) = viewModel.selectedFolderFilter,
+                       let activeFolder = viewModel.folders.first(where: { $0.id == activeID }) {
+                        Button {
+                            editingFolder = activeFolder
+                        } label: {
+                            Image(systemName: "paintpalette")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 4)
+                                .background(Color.secondary.opacity(0.14))
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Rename & set color for \"\(activeFolder.name)\" tab")
                     }
 
                     Button {
@@ -2597,11 +2647,15 @@ struct ConversationSidebarView: View {
                             let folderBadge = viewModel.selectedFolderFilter == .all
                                 ? viewModel.folderName(for: session.folderID)
                                 : nil
+                            let folderBadgeColor = viewModel.selectedFolderFilter == .all
+                                ? folderTintColor(from: viewModel.folderColorHex(for: session.folderID))
+                                : nil
 
                             SidebarSessionRow(
                                 session: session,
                                 isActive: isActive,
                                 folderBadge: folderBadge,
+                                folderBadgeColor: folderBadgeColor,
                                 onSelect: { viewModel.restoreSession(session) }
                             )
                             .draggable(session.id.uuidString)
@@ -2693,22 +2747,24 @@ struct ConversationSidebarView: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .sheet(isPresented: $viewModel.showNewFolderSheet) {
             FolderEditorSheet(
-                title: "New Folder",
+                title: "New Folder Tab",
                 initialName: "",
                 initialIcon: "folder",
+                initialColorHex: nil,
                 confirmLabel: "Create"
-            ) { name, icon in
-                viewModel.createFolder(name: name, icon: icon)
+            ) { name, icon, colorHex in
+                viewModel.createFolder(name: name, icon: icon, colorHex: colorHex)
             }
         }
         .sheet(item: $editingFolder) { folder in
             FolderEditorSheet(
-                title: "Rename Folder",
+                title: "Edit Folder Tab",
                 initialName: folder.name,
                 initialIcon: folder.icon,
+                initialColorHex: folder.colorHex,
                 confirmLabel: "Save"
-            ) { name, icon in
-                viewModel.renameFolder(id: folder.id, name: name, icon: icon)
+            ) { name, icon, colorHex in
+                viewModel.renameFolder(id: folder.id, name: name, icon: icon, colorHex: .some(colorHex))
             }
         }
         .sheet(item: $renamingSession) { session in
@@ -2746,46 +2802,86 @@ struct ConversationSidebarView: View {
     }
 }
 
+private func folderTintColor(from hex: String?) -> Color? {
+    guard let rgb = FolderTabColorPreset.parseRGB(from: hex) else { return nil }
+    return Color(red: rgb.r, green: rgb.g, blue: rgb.b)
+}
+
+private func hexFromSwiftUIColor(_ color: Color) -> String {
+    let ns = NSColor(color).usingColorSpace(.sRGB) ?? NSColor.systemBlue
+    return FolderTabColorPreset.hexString(
+        r: Double(ns.redComponent),
+        g: Double(ns.greenComponent),
+        b: Double(ns.blueComponent)
+    )
+}
+
 private struct FolderTabPill: View {
     let title: String
     let icon: String
     let count: Int
+    var tintColor: Color? = nil
     let isSelected: Bool
     let acceptsDrop: Bool
     let onSelect: () -> Void
+    var onDoubleClick: (() -> Void)? = nil
     let onDropSessionID: (UUID) -> Void
 
     @State private var isDropTargeted = false
 
+    private var activeFillColor: Color {
+        tintColor ?? Color.accentColor
+    }
+
     var body: some View {
-        Button(action: onSelect) {
-            HStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.caption2)
-                Text(title)
-                    .font(.caption.weight(isSelected ? .semibold : .regular))
-                    .lineLimit(1)
-                Text("\(count)")
-                    .font(.caption2.monospacedDigit())
-                    .padding(.horizontal, 4)
-                    .background(isSelected ? Color.white.opacity(0.22) : Color.secondary.opacity(0.16))
-                    .clipShape(Capsule())
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .foregroundStyle(isSelected ? Color.white : Color.primary)
-            .background(
-                Capsule().fill(
-                    isDropTargeted
-                        ? Color.accentColor.opacity(0.45)
-                        : (isSelected ? Color.accentColor : Color.secondary.opacity(0.14))
+        HStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.caption2)
+                .foregroundStyle(isSelected ? Color.white : (tintColor ?? Color.primary))
+            Text(title)
+                .font(.caption.weight(isSelected ? .semibold : .regular))
+                .lineLimit(1)
+            Text("\(count)")
+                .font(.caption2.monospacedDigit())
+                .padding(.horizontal, 4)
+                .background(
+                    isSelected
+                        ? Color.white.opacity(0.24)
+                        : (tintColor?.opacity(0.22) ?? Color.secondary.opacity(0.16))
                 )
-            )
-            .overlay(
-                Capsule().stroke(isDropTargeted ? Color.accentColor : Color.clear, lineWidth: 1.5)
-            )
+                .clipShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4)
+        .foregroundStyle(isSelected ? Color.white : Color.primary)
+        .background(
+            Capsule().fill(
+                isDropTargeted
+                    ? activeFillColor.opacity(0.48)
+                    : (isSelected
+                        ? activeFillColor
+                        : (tintColor?.opacity(0.16) ?? Color.secondary.opacity(0.14)))
+            )
+        )
+        .overlay(
+            Capsule().stroke(
+                isDropTargeted
+                    ? activeFillColor
+                    : (!isSelected && tintColor != nil ? tintColor!.opacity(0.55) : Color.clear),
+                lineWidth: isDropTargeted ? 1.5 : 1.0
+            )
+        )
+        .contentShape(Capsule())
+        .onTapGesture(count: 2) {
+            if let onDoubleClick {
+                onDoubleClick()
+            } else {
+                onSelect()
+            }
+        }
+        .onTapGesture(count: 1) {
+            onSelect()
+        }
         .dropDestination(for: String.self) { items, _ in
             guard acceptsDrop, let first = items.first, let uuid = UUID(uuidString: first) else { return false }
             onDropSessionID(uuid)
@@ -2800,6 +2896,7 @@ private struct SidebarSessionRow: View {
     let session: SavedChatSession
     let isActive: Bool
     let folderBadge: String?
+    var folderBadgeColor: Color? = nil
     let onSelect: () -> Void
 
     var body: some View {
@@ -2825,7 +2922,7 @@ private struct SidebarSessionRow: View {
                     if let folderBadge {
                         Label(folderBadge, systemImage: "folder.fill")
                             .font(.caption2)
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(folderBadgeColor ?? Color.accentColor)
                             .lineLimit(1)
                     }
                     Text(session.modelName)
@@ -2857,28 +2954,123 @@ private struct SidebarSessionRow: View {
 private struct FolderEditorSheet: View {
     let title: String
     let confirmLabel: String
-    let onCommit: (String, String) -> Void
+    let onCommit: (String, String, String?) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
     @State private var selectedIcon: String
+    @State private var selectedColorHex: String?
+    @State private var customColor: Color
 
-    init(title: String, initialName: String, initialIcon: String, confirmLabel: String, onCommit: @escaping (String, String) -> Void) {
+    init(
+        title: String,
+        initialName: String,
+        initialIcon: String,
+        initialColorHex: String?,
+        confirmLabel: String,
+        onCommit: @escaping (String, String, String?) -> Void
+    ) {
         self.title = title
         self.confirmLabel = confirmLabel
         self.onCommit = onCommit
         _name = State(initialValue: initialName)
         _selectedIcon = State(initialValue: initialIcon)
+        _selectedColorHex = State(initialValue: initialColorHex)
+        _customColor = State(initialValue: folderTintColor(from: initialColorHex) ?? Color.accentColor)
+    }
+
+    private var previewTint: Color? {
+        folderTintColor(from: selectedColorHex)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(title)
-                .font(.headline)
+            HStack {
+                Text(title)
+                    .font(.headline)
+                Spacer()
+                // Live Tab Preview
+                HStack(spacing: 4) {
+                    Image(systemName: selectedIcon)
+                        .font(.caption2)
+                    Text(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Preview" : name)
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .foregroundStyle(.white)
+                .background(Capsule().fill(previewTint ?? Color.accentColor))
+            }
 
-            TextField("Folder name (e.g. Coding, Research, Personal)", text: $name)
+            TextField("Folder tab name (e.g. Coding, Research, Personal)", text: $name)
                 .textFieldStyle(.roundedBorder)
                 .onSubmit { saveAndClose() }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Tab Color")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    ColorPicker("Custom", selection: $customColor, supportsOpacity: false)
+                        .labelsHidden()
+                        .help("Pick any custom tab color")
+                        .onChange(of: customColor) { _, newColor in
+                            selectedColorHex = hexFromSwiftUIColor(newColor)
+                        }
+                }
+
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 6), spacing: 8) {
+                    // Default Accent swatch
+                    Button {
+                        selectedColorHex = nil
+                    } label: {
+                        ZStack {
+                            Circle()
+                                .fill(Color.accentColor)
+                                .frame(width: 24, height: 24)
+                            if selectedColorHex == nil {
+                                Image(systemName: "checkmark")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.white)
+                            }
+                        }
+                        .padding(2)
+                        .overlay(
+                            Circle().stroke(selectedColorHex == nil ? Color.primary : Color.clear, lineWidth: 1.5)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help("Default Accent Color")
+
+                    ForEach(FolderTabColorPreset.presets) { preset in
+                        let isPicked = selectedColorHex?.uppercased() == preset.hex.uppercased()
+                        let swatch = folderTintColor(from: preset.hex) ?? Color.accentColor
+                        Button {
+                            selectedColorHex = preset.hex
+                            customColor = swatch
+                        } label: {
+                            ZStack {
+                                Circle()
+                                    .fill(swatch)
+                                    .frame(width: 24, height: 24)
+                                if isPicked {
+                                    Image(systemName: "checkmark")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(.white)
+                                }
+                            }
+                            .padding(2)
+                            .overlay(
+                                Circle().stroke(isPicked ? Color.primary : Color.clear, lineWidth: 1.5)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help(preset.name)
+                    }
+                }
+            }
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("Icon")
@@ -2886,14 +3078,15 @@ private struct FolderEditorSheet: View {
                     .foregroundStyle(.secondary)
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 5), spacing: 8) {
                     ForEach(ConversationFolder.availableIcons, id: \.self) { icon in
+                        let accent = previewTint ?? Color.accentColor
                         Button {
                             selectedIcon = icon
                         } label: {
                             Image(systemName: icon)
                                 .font(.body)
                                 .frame(width: 34, height: 28)
-                                .background(selectedIcon == icon ? Color.accentColor.opacity(0.22) : Color.secondary.opacity(0.1))
-                                .foregroundStyle(selectedIcon == icon ? Color.accentColor : Color.primary)
+                                .background(selectedIcon == icon ? accent.opacity(0.22) : Color.secondary.opacity(0.1))
+                                .foregroundStyle(selectedIcon == icon ? accent : Color.primary)
                                 .clipShape(RoundedRectangle(cornerRadius: 6))
                         }
                         .buttonStyle(.plain)
@@ -2912,13 +3105,13 @@ private struct FolderEditorSheet: View {
             }
         }
         .padding(18)
-        .frame(width: 320)
+        .frame(width: 340)
     }
 
     private func saveAndClose() {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        onCommit(trimmed, selectedIcon)
+        onCommit(trimmed, selectedIcon, selectedColorHex)
         dismiss()
     }
 }

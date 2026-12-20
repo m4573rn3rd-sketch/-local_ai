@@ -902,15 +902,25 @@ final class ChatViewModel: ObservableObject {
         return folders.first(where: { $0.id == folderID })?.name
     }
 
-    func createFolder(name: String, icon: String = "folder") {
-        let (folder, archive) = historyStore.createFolder(name: name, icon: icon)
+    func folderColorHex(for folderID: UUID?) -> String? {
+        guard let folderID else { return nil }
+        return folders.first(where: { $0.id == folderID })?.colorHex
+    }
+
+    func createFolder(name: String, icon: String = "folder", colorHex: String? = nil) {
+        let (folder, archive) = historyStore.createFolder(name: name, icon: icon, colorHex: colorHex)
         folders = archive.folders
         savedSessions = archive.sessions
         selectedFolderFilter = .folder(folder.id)
     }
 
-    func renameFolder(id: UUID, name: String, icon: String? = nil) {
-        let archive = historyStore.renameFolder(id: id, name: name, icon: icon)
+    func renameFolder(id: UUID, name: String, icon: String? = nil, colorHex: String?? = nil) {
+        let archive = historyStore.renameFolder(id: id, name: name, icon: icon, colorHex: colorHex)
+        folders = archive.folders
+    }
+
+    func setFolderColor(id: UUID, colorHex: String?) {
+        let archive = historyStore.setFolderColor(id: id, colorHex: colorHex)
         folders = archive.folders
     }
 
