@@ -1618,12 +1618,43 @@ struct HelpSheetView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    GroupBox("Models, External APIs & Downloads (Settings ⌘,)") {
+                    GroupBox("Models, External APIs & Safe Switching (Settings ⌘,)") {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("• Switch between local Apple Silicon .gguf models and External APIs (Google Gemini, OpenAI ChatGPT, Anthropic Claude) directly from the top Model dropdown.")
-                            Text("• Add your Gemini, ChatGPT, or Claude API keys in Settings (⌘,) → External APIs. Keys are stored privately on your Mac and never committed to Git.")
-                            Text("• Open File → Settings & Models (⌘,) to download Qwen 3.5, Microsoft Phi-4-mini, Google Gemma 3n (E2B / E4B), Gemma 3, Llama 3.2, or any custom Hugging Face .gguf URL.")
-                            Text("• Local AI automatically detects each local model's native chat template (Qwen/ChatML, Gemma, Phi-4, Llama 3) and adjusts context size safely for 8 GB unified-memory Macs.")
+                            Text("• Switch between local Apple Silicon .gguf models and Cloud APIs (Google Gemini, OpenAI ChatGPT, Anthropic Claude) from the top Model dropdown — each Cloud provider opens a submenu so you can pick the exact model you want.")
+                            Text("• Switching models automatically stops any active generation and unloads the previous Metal model before loading the next one to protect 8 GB Macs from memory crashes.")
+                            Text("• Add your Gemini, ChatGPT, or Claude API keys in Settings (⌘,) → External APIs. Keys are stored privately (0600) in ~/Library/Application Support/LocalAI/api_keys.json and never committed to Git.")
+                            Text("• Open Settings & Models (⌘,) to download Qwen 3.5, Microsoft Phi-4-mini, Google Gemma 3n (E2B / E4B), Gemma 3, Llama 3.2, or any custom Hugging Face .gguf URL.")
+                        }
+                        .font(.callout)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(6)
+                    }
+
+                    GroupBox("Right Model Controls & Token Usage Panel (⌥⌘\\)") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("• Toggle the collapsible right panel with the toolbar slider icon or ⌥⌘\\ (and the left Conversations panel with ⌘\\).")
+                            Text("• Adapts live to whichever Local or Cloud model is active: switch Cloud models or custom IDs, view supported Capabilities badges, and tune Temperature, Top-P, Top-K (local), Max Output Tokens, Context Window (Auto/2048/4096/8192), Thinking mode, and System Prompt.")
+                            Text("• Token Usage tracks exact Local AI (Metal) vs. Cloud API prompt/output tokens (with per-provider Gemini, ChatGPT, and Claude totals) for both All-Time and This Session, plus a live readout in the top status bar.")
+                        }
+                        .font(.callout)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(6)
+                    }
+
+                    GroupBox("File Attachments — Text, Code, PDF & Images (⌘U)") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("• Click the paperclip icon in the chat bar, press ⌘U, or drag and drop files directly onto the chat window.")
+                            Text("• Plain text, source code, Markdown, JSON, CSV, logs, and .pdf files (extracted natively via PDFKit) work across every Local Metal and Cloud model.")
+                            Text("• Images (.png, .jpg, .webp, .heic, .gif) are sent natively as multimodal vision inputs on Google Gemini, OpenAI ChatGPT, and Anthropic Claude.")
+                        }
+                        .font(.callout)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(6)
+                    }
+
+                    GroupBox("Appearance & Themes (⇧⌘D)") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("• Switch between System, Light Mode, and Dark Mode in Settings (⌘,), the View menu, or with the 1-click sun/moon toolbar button (⇧⌘D).")
                         }
                         .font(.callout)
                         .frame(maxWidth: .infinity, alignment: .leading)
