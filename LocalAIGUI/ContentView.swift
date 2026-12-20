@@ -20,6 +20,15 @@ struct ContentView: View {
                 statusBar
                 Divider()
                 messageList
+                if let approval = viewModel.pendingApproval {
+                    Divider()
+                    ToolApprovalBanner(
+                        approval: approval,
+                        onAllow: { viewModel.resolveApproval(.allow) },
+                        onAlwaysAllow: { viewModel.approveAlways() },
+                        onDeny: { viewModel.resolveApproval(.deny) }
+                    )
+                }
                 Divider()
                 inputBar
             }
@@ -252,31 +261,35 @@ struct ContentView: View {
                 .help("Toggle Model Controls Panel (⌥⌘\\)")
             }
         }
-        .sheet(isPresented: $viewModel.showMemorySheet) {
-            MemoryManagerSheet(viewModel: viewModel)
+        .background {
+            EmptyView()
+                .sheet(isPresented: $viewModel.showMemorySheet) {
+                    MemoryManagerSheet(viewModel: viewModel)
+                }
         }
-        .sheet(isPresented: $viewModel.showSettingsSheet) {
-            SettingsSheetView(
-                viewModel: viewModel,
-                downloader: viewModel.downloader,
-                voice: voice,
-                externalAPIs: externalAPIs,
-                mcpStore: mcpStore
-            )
+        .background {
+            EmptyView()
+                .sheet(isPresented: $viewModel.showSettingsSheet) {
+                    SettingsSheetView(
+                        viewModel: viewModel,
+                        downloader: viewModel.downloader,
+                        voice: voice,
+                        externalAPIs: externalAPIs,
+                        mcpStore: mcpStore
+                    )
+                }
         }
-        .sheet(isPresented: $viewModel.showHistorySheet) {
-            HistorySheetView(viewModel: viewModel)
+        .background {
+            EmptyView()
+                .sheet(isPresented: $viewModel.showHistorySheet) {
+                    HistorySheetView(viewModel: viewModel)
+                }
         }
-        .sheet(isPresented: $viewModel.showHelpSheet) {
-            HelpSheetView(viewModel: viewModel)
-        }
-        .sheet(item: $viewModel.pendingApproval) { approval in
-            ToolApprovalSheet(
-                approval: approval,
-                onAllow: { viewModel.resolveApproval(.allow) },
-                onAlwaysAllow: { viewModel.approveAlways() },
-                onDeny: { viewModel.resolveApproval(.deny) }
-            )
+        .background {
+            EmptyView()
+                .sheet(isPresented: $viewModel.showHelpSheet) {
+                    HelpSheetView(viewModel: viewModel)
+                }
         }
     }
 
@@ -655,24 +668,38 @@ private struct MessageBubble: View {
     }
 }
 
-private struct ToolApprovalSheet: View {
+private struct ToolApprovalBanner: View {
     let approval: PendingToolApproval
     let onAllow: () -> Void
     let onAlwaysAllow: () -> Void
     let onDeny: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
                 Image(systemName: "shield.lefthalf.filled")
-                    .font(.title2)
+                    .font(.title3)
                     .foregroundStyle(.orange)
-                VStack(alignment: .leading) {
+                VStack(alignment: .leading, spacing: 1) {
                     Text("Approve Tool Execution")
-                        .font(.headline)
+                        .font(.subheadline.weight(.semibold))
                     Text("Local AI wants to run `\(approval.name)` on your Mac.")
-                        .font(.subheadline)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
+                }
+                Spacer()
+                HStack(spacing: 8) {
+                    Button("Deny", role: .cancel, action: onDeny)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    Button("Always Allow", action: onAlwaysAllow)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    Button("Allow Once", action: onAllow)
+                        .buttonStyle(.borderedProminent)
+                        .tint(.orange)
+                        .controlSize(.small)
+                        .keyboardShortcut(.defaultAction)
                 }
             }
 
@@ -681,27 +708,19 @@ private struct ToolApprovalSheet: View {
                     .font(.system(.caption, design: .monospaced))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
+                    .padding(8)
             }
-            .frame(minHeight: 110, maxHeight: 240)
+            .frame(minHeight: 44, maxHeight: 130)
             .background(Color(nsColor: .textBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(Color.orange.opacity(0.35), lineWidth: 1)
             )
-
-            HStack {
-                Button("Deny", role: .cancel, action: onDeny)
-                    .keyboardShortcut(.cancelAction)
-                Spacer()
-                Button("Always Allow \(approval.name)", action: onAlwaysAllow)
-                Button("Allow Once", action: onAllow)
-                    .keyboardShortcut(.defaultAction)
-            }
         }
-        .padding(20)
-        .frame(width: 520)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Color.orange.opacity(0.08))
     }
 }
 

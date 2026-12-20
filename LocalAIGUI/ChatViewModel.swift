@@ -576,7 +576,10 @@ final class ChatViewModel: ObservableObject {
     }
 
     func persistCurrentSession() {
-        let persisted = messages.map { m -> PersistedChatMessage in
+        let persisted = messages.compactMap { m -> PersistedChatMessage? in
+            if m.role == .assistant && m.content.isEmpty && m.thinking.isEmpty {
+                return nil
+            }
             let role: PersistedChatMessage.Role
             switch m.role {
             case .user: role = .user
@@ -904,6 +907,9 @@ final class ChatViewModel: ObservableObject {
             pendingApproval = nil
             pending.continuation.resume(returning: .quit)
         }
+        if let last = messages.last, last.role == .assistant, last.content.isEmpty, last.thinking.isEmpty {
+            messages.removeLast()
+        }
     }
 
     func resolveApproval(_ decision: LocalTools.ConfirmationDecision) {
@@ -1111,6 +1117,10 @@ final class ChatViewModel: ObservableObject {
 
                 if res.interrupted {
                     voice.stopSpeaking()
+                    if let idx = messages.firstIndex(where: { $0.id == assistantID }),
+                       messages[idx].content.isEmpty && messages[idx].thinking.isEmpty {
+                        messages.remove(at: idx)
+                    }
                     if !res.content.isEmpty {
                         apiMessages.append(["role": "assistant", "content": res.content])
                     }
@@ -1161,7 +1171,7 @@ final class ChatViewModel: ObservableObject {
                         parsedArgs = [:]
                     }
 
-                    let preview = LocalTools.formatPreview(name: tc.name, args: parsedArgs)
+                    let preview = Self.stripANSI(LocalTools.formatPreview(name: tc.name, args: parsedArgs))
                     let wasAutoApproved = approvedTools.contains(tc.name)
                         || (autoApproveMemory && LocalTools.memoryToolNames.contains(tc.name))
                     let decision: LocalTools.ConfirmationDecision
