@@ -598,6 +598,96 @@ struct ContentView: View {
     }
 }
 
+private struct ImageCreationProgressView: View {
+    let label: String
+    let startedAt: Date
+    let estimatedSeconds: Double
+
+    var body: some View {
+        TimelineView(.periodic(from: startedAt, by: 1.0)) { context in
+            let elapsed = max(0, context.date.timeIntervalSince(startedAt))
+            let fraction = min(0.95, elapsed / max(1.0, estimatedSeconds))
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 7) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Image(systemName: "wand.and.stars")
+                        .font(.caption)
+                        .foregroundStyle(Color.accentColor)
+                    Text(label)
+                        .font(.callout.weight(.medium))
+                }
+                ProgressView(value: fraction, total: 1.0)
+                    .progressViewStyle(.linear)
+                    .frame(maxWidth: 320)
+                Text(AIImageGenerator.formatETA(elapsed: elapsed, estimatedTotal: estimatedSeconds))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 2)
+        }
+    }
+}
+
+private struct InlineGeneratedImagesView: View {
+    let paths: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(paths, id: \.self) { path in
+                let imgURL = URL(fileURLWithPath: path)
+                if let nsImg = MediaImageCache.shared.image(for: imgURL) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Image(nsImage: nsImg)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .frame(maxWidth: 360, maxHeight: 360)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10)
+                                    .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+                            )
+                            .contentShape(Rectangle())
+                            .onTapGesture(count: 2) {
+                                NSWorkspace.shared.open(imgURL)
+                            }
+                            .help("Double-click to open image in Preview")
+                        HStack(spacing: 8) {
+                            Button {
+                                NSWorkspace.shared.open(imgURL)
+                            } label: {
+                                Label("Open", systemImage: "arrow.up.right.square")
+                                    .font(.caption2)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+
+                            Button {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.writeObjects([nsImg])
+                            } label: {
+                                Label("Copy Image", systemImage: "doc.on.doc")
+                                    .font(.caption2)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+
+                            Button {
+                                NSWorkspace.shared.activateFileViewerSelecting([imgURL])
+                            } label: {
+                                Label("Show in Finder", systemImage: "folder")
+                                    .font(.caption2)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 private struct MessageBubble: View {
     let item: ChatMessageItem
     var isStreaming: Bool = false
@@ -661,8 +751,14 @@ private struct MessageBubble: View {
                             .foregroundStyle(.secondary)
                         }
 
-                        if item.content.isEmpty && item.thinking.isEmpty {
-                            if isStreaming {
+                        if item.content.isEmpty && item.thinking.isEmpty && item.generatedImagePaths.isEmpty {
+                            if isStreaming, let startedAt = item.imageGenStartedAt {
+                                ImageCreationProgressView(
+                                    label: item.imageGenProgressLabel ?? "Creating image…",
+                                    startedAt: startedAt,
+                                    estimatedSeconds: item.imageGenEstimatedSeconds ?? 30.0
+                                )
+                            } else if isStreaming {
                                 ProgressView()
                                     .controlSize(.small)
                             } else {
@@ -670,10 +766,15 @@ private struct MessageBubble: View {
                                     .font(.caption)
                                     .foregroundStyle(.tertiary)
                             }
-                        } else if !item.content.isEmpty {
-                            Text(item.content)
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            if !item.generatedImagePaths.isEmpty {
+                                InlineGeneratedImagesView(paths: item.generatedImagePaths)
+                            }
+                            if !item.content.isEmpty {
+                                Text(item.content)
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
                         }
 
                         if !item.stats.isEmpty || onOpenSubchat != nil {
@@ -738,7 +839,9 @@ private struct MessageBubble: View {
                     )
                     .simultaneousGesture(
                         TapGesture(count: 2).onEnded {
-                            onOpenSubchat?()
+                            if item.generatedImagePaths.isEmpty {
+                                onOpenSubchat?()
+                            }
                         }
                     )
 
@@ -754,56 +857,7 @@ private struct MessageBubble: View {
                                 .textSelection(.enabled)
                         }
                         if !item.generatedImagePaths.isEmpty {
-                            ForEach(item.generatedImagePaths, id: \.self) { path in
-                                let imgURL = URL(fileURLWithPath: path)
-                                if let nsImg = MediaImageCache.shared.image(for: imgURL) {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        Image(nsImage: nsImg)
-                                            .resizable()
-                                            .aspectRatio(contentMode: .fit)
-                                            .frame(maxWidth: 360, maxHeight: 360)
-                                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 10)
-                                                    .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
-                                            )
-                                            .contentShape(Rectangle())
-                                            .onTapGesture(count: 2) {
-                                                NSWorkspace.shared.open(imgURL)
-                                            }
-                                            .help("Double-click to open image")
-                                        HStack(spacing: 8) {
-                                            Button {
-                                                NSWorkspace.shared.open(imgURL)
-                                            } label: {
-                                                Label("Open", systemImage: "arrow.up.right.square")
-                                                    .font(.caption2)
-                                            }
-                                            .buttonStyle(.bordered)
-                                            .controlSize(.mini)
-
-                                            Button {
-                                                NSPasteboard.general.clearContents()
-                                                NSPasteboard.general.writeObjects([nsImg])
-                                            } label: {
-                                                Label("Copy Image", systemImage: "doc.on.doc")
-                                                    .font(.caption2)
-                                            }
-                                            .buttonStyle(.bordered)
-                                            .controlSize(.mini)
-
-                                            Button {
-                                                NSWorkspace.shared.activateFileViewerSelecting([imgURL])
-                                            } label: {
-                                                Label("Show in Finder", systemImage: "folder")
-                                                    .font(.caption2)
-                                            }
-                                            .buttonStyle(.bordered)
-                                            .controlSize(.mini)
-                                        }
-                                    }
-                                }
-                            }
+                            InlineGeneratedImagesView(paths: item.generatedImagePaths)
                         }
                     }
                     .padding(.horizontal, 10)

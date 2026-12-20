@@ -574,6 +574,48 @@ enum AIImageGenerator {
         )
     }
 
+    /// Estimates wall-clock image generation duration in seconds based on backend, resolution, and step count.
+    static func estimateGenerationSeconds(
+        backend: ImageGenerationBackend,
+        aspectRatio: ImageAspectRatio,
+        steps: Int,
+        mcpBaseResolution: Int = 384
+    ) -> Double {
+        let clampedSteps = max(1, steps)
+        switch backend {
+        case .nanoBanana3, .nanoBanana2, .nanoBananaPro:
+            return 10.0
+        case .localMetal:
+            let dims = aspectRatio.localDimensions
+            let areaFactor = Double(dims.width * dims.height) / (512.0 * 512.0)
+            // Calibrated for 8 GB Apple Silicon Metal (~2.7s/step at 512x512 + ~4s model load/VAE)
+            return max(6.0, 4.0 + Double(clampedSteps) * 2.7 * areaFactor)
+        case .mcpServer:
+            let dims = scaledDimensions(for: aspectRatio, base: mcpBaseResolution)
+            let areaFactor = Double(dims.width * dims.height) / (256.0 * 256.0)
+            // Remote CPU/edge host estimate (~4s load + ~3.5s/step at 256x256 scaled by pixel area)
+            return max(10.0, 4.0 + Double(clampedSteps) * 3.5 * areaFactor)
+        }
+    }
+
+    static func formatETA(elapsed: TimeInterval, estimatedTotal: TimeInterval) -> String {
+        let e = max(0, Int(elapsed.rounded()))
+        let total = max(1, Int(estimatedTotal.rounded()))
+        let remaining = total - e
+        if remaining > 2 {
+            return "Elapsed \(formatDuration(e)) • Est. ~\(formatDuration(remaining)) left (~\(formatDuration(total)) total)"
+        } else {
+            return "Elapsed \(formatDuration(e)) • Finishing up…"
+        }
+    }
+
+    private static func formatDuration(_ seconds: Int) -> String {
+        if seconds < 60 { return "\(seconds)s" }
+        let m = seconds / 60
+        let s = seconds % 60
+        return s == 0 ? "\(m)m" : "\(m)m \(s)s"
+    }
+
     private static func scaledDimensions(for aspect: ImageAspectRatio, base: Int) -> (width: Int, height: Int) {
         let clampedBase = max(256, min(512, (base / 64) * 64))
         let scale = Double(clampedBase) / 512.0
@@ -658,6 +700,8 @@ final class MediaManagerViewModel: NSObject, ObservableObject, URLSessionDownloa
     @Published var availableLocalModels: [URL] = []
     @Published var selectedLocalModelURL: URL? = nil
     @Published var isGenerating: Bool = false
+    @Published var generationStartedAt: Date? = nil
+    @Published var generationEstimatedSeconds: Double = 30.0
     @Published var statusMessage: String = ""
     @Published var errorMessage: String? = nil
 
@@ -758,7 +802,15 @@ final class MediaManagerViewModel: NSObject, ObservableObject, URLSessionDownloa
         guard !prompt.isEmpty, !isGenerating else { return }
         isGenerating = true
         errorMessage = nil
-        statusMessage = "Generating with \(selectedBackend.shortName)…"
+        let estSteps = (selectedBackend == .mcpServer) ? Int(mcpSteps) : Int(localSteps)
+        generationStartedAt = Date()
+        generationEstimatedSeconds = AIImageGenerator.estimateGenerationSeconds(
+            backend: selectedBackend,
+            aspectRatio: selectedAspectRatio,
+            steps: estSteps,
+            mcpBaseResolution: mcpResolution
+        )
+        statusMessage = "Creating image with \(selectedBackend.shortName)…"
 
         let backend = selectedBackend
         let aspect = selectedAspectRatio
@@ -816,6 +868,7 @@ final class MediaManagerViewModel: NSObject, ObservableObject, URLSessionDownloa
                 statusMessage = "Generation failed"
             }
             isGenerating = false
+            generationStartedAt = nil
         }
     }
 

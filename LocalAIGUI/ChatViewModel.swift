@@ -62,6 +62,10 @@ struct ChatMessageItem: Identifiable {
     var attachmentLabels: [String] = []
     var generatedImagePaths: [String] = []
     var subMessages: [ChatMessageItem] = []
+    // Runtime-only progress state for live "Creating image…" ETA display
+    var imageGenStartedAt: Date? = nil
+    var imageGenEstimatedSeconds: Double? = nil
+    var imageGenProgressLabel: String? = nil
 }
 
 struct PendingToolApproval: Identifiable {
@@ -1206,11 +1210,32 @@ final class ChatViewModel: ObservableObject {
             let mcpRes = mediaManager.mcpResolution
             let label = activeMediaModelDisplayName
             let sessionID = currentSessionID
+            let stepCountForETA = (backend == .mcpServer) ? mcpSteps : localSteps
+            let estSeconds = AIImageGenerator.estimateGenerationSeconds(
+                backend: backend,
+                aspectRatio: aspect,
+                steps: stepCountForETA,
+                mcpBaseResolution: mcpRes
+            )
+            let progressLabel: String = {
+                switch backend {
+                case .localMetal:
+                    let dims = aspect.localDimensions
+                    return "Creating \(dims.width)×\(dims.height) image with Local Metal (\(localSteps) steps)…"
+                case .mcpServer:
+                    return "Creating image remotely on \(mcpServer?.name ?? "MCP Server") (\(mcpRes)px, \(mcpSteps) steps)…"
+                case .nanoBanana3, .nanoBanana2, .nanoBananaPro:
+                    return "Creating image with \(backend.shortName) (\(aspect.rawValue))…"
+                }
+            }()
 
             let placeholder = ChatMessageItem(
                 role: .assistant,
                 content: "",
-                modelLabel: label
+                modelLabel: label,
+                imageGenStartedAt: Date(),
+                imageGenEstimatedSeconds: estSeconds,
+                imageGenProgressLabel: progressLabel
             )
             let placeholderID = placeholder.id
             messages.append(placeholder)
@@ -1272,6 +1297,9 @@ final class ChatViewModel: ObservableObject {
                             messages[idx].content = summary
                             messages[idx].generatedImagePaths = [filePath]
                             messages[idx].stats = String(format: "%d×%d • %.1fs • %@", item.width, item.height, elapsed, item.backend)
+                            messages[idx].imageGenStartedAt = nil
+                            messages[idx].imageGenEstimatedSeconds = nil
+                            messages[idx].imageGenProgressLabel = nil
                         }
                         apiMessages.append(["role": "user", "content": "[Image Generation Prompt] \(trimmed)"])
                         apiMessages.append(["role": "assistant", "content": "Generated image \(item.filename) (\(item.width)×\(item.height)) via \(item.backend)."])
