@@ -182,6 +182,13 @@ struct LocalAIGUIApp: App {
                     .keyboardShortcut("t", modifiers: [.command, .shift])
                 }
 
+                Menu("Media") {
+                    Button("Manager…") {
+                        openWindow(id: "media-manager")
+                    }
+                    .keyboardShortcut("i", modifiers: [.command, .shift])
+                }
+
                 Divider()
 
                 Button("Memory Files (.md)…") {
@@ -261,6 +268,12 @@ struct LocalAIGUIApp: App {
                 .preferredColorScheme(viewModel.appearance.colorScheme)
         }
         .defaultSize(width: 920, height: 640)
+
+        Window("Media Manager", id: "media-manager") {
+            MediaManagerWindowView(media: viewModel.mediaManager)
+                .preferredColorScheme(viewModel.appearance.colorScheme)
+        }
+        .defaultSize(width: 960, height: 640)
     }
 }
 

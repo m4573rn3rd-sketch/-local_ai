@@ -751,4 +751,59 @@ final class MemoryStoreTests: XCTestCase {
         XCTAssertEqual(reloaded.workingDirectoryPath, "/Users/bmcclain/Code/local_ai")
         XCTAssertEqual(reloaded.lastDraftText, "Continue refactoring")
     }
+
+    func testMediaLibraryStoreAndNanoBanana3PayloadAndAgentSchema() throws {
+        // 1. Verify generate_image tool is in agent schema
+        let hasGenImg = LocalTools.schema.contains {
+            (($0["function"] as? [String: Any])?["name"] as? String) == "generate_image"
+        }
+        XCTAssertTrue(hasGenImg)
+
+        // 2. Verify Nano Banana 3 payload formatting & backend routing hints
+        let payload = AIImageGenerator.buildNanoBananaPayload(prompt: "Neon parrot fish", aspectRatio: .landscape)
+        let genCfg = try XCTUnwrap(payload["generationConfig"] as? [String: Any])
+        XCTAssertEqual(genCfg["responseModalities"] as? [String], ["TEXT", "IMAGE"])
+        let imgCfg = try XCTUnwrap(genCfg["imageConfig"] as? [String: Any])
+        XCTAssertEqual(imgCfg["aspectRatio"] as? String, "16:9")
+
+        XCTAssertEqual(ImageGenerationBackend.fromAgentHint("nano_banana_3"), .nanoBanana3)
+        XCTAssertEqual(ImageGenerationBackend.fromAgentHint("local"), .localMetal)
+        XCTAssertEqual(ImageGenerationBackend.fromAgentHint("auto"), nil)
+        XCTAssertEqual(ImageGenerationBackend.nanoBanana3.rawValue, "gemini-nano-banana-3")
+
+        // 3. Verify MediaLibraryStore persistence & deletion
+        let mediaDir = tempDir.appendingPathComponent("media-lib")
+        let mStore = MediaLibraryStore(directory: mediaDir)
+        try mStore.ensureDirectory()
+        let imgFile = mediaDir.appendingPathComponent("sample.png")
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: imgFile)
+
+        let item = MediaItem(
+            filename: "sample.png",
+            prompt: "Neon parrot fish",
+            backend: "Nano Banana 3",
+            modelName: "gemini-nano-banana-3",
+            aspectRatio: "16:9",
+            width: 640,
+            height: 384
+        )
+        let added = mStore.addItem(item)
+        XCTAssertEqual(added.count, 1)
+        XCTAssertEqual(mStore.loadItems().first?.prompt, "Neon parrot fish")
+
+        let afterDel = mStore.deleteItem(id: item.id)
+        XCTAssertTrue(afterDel.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: imgFile.path))
+
+        // 4. Verify PersistedChatMessage preserves generatedImagePaths
+        let msg = PersistedChatMessage(
+            role: .tool,
+            content: "Generated 512×512 image",
+            toolName: "generate_image",
+            generatedImagePaths: ["/tmp/sample.png"]
+        )
+        let encoded = try JSONEncoder().encode(msg)
+        let decoded = try JSONDecoder().decode(PersistedChatMessage.self, from: encoded)
+        XCTAssertEqual(decoded.generatedImagePaths, ["/tmp/sample.png"])
+    }
 }

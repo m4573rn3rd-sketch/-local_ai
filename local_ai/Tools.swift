@@ -14,10 +14,11 @@ enum LocalTools {
 
     static let systemAddendum = """
 
-    You have optional local tools on this macOS computer (run_command, read_file, write_file, list_dir, \
-    save_memory, read_memory, list_memories, forget_memory). \
+    You have optional local tools on this computer (run_command, read_file, write_file, list_dir, \
+    generate_image, save_memory, read_memory, list_memories, forget_memory). \
     CRITICAL RULES:
     - For greetings ("hi", "hello") and general knowledge questions (science, history, math, coding explanations), answer directly in plain text WITHOUT calling any tools.
+    - When the user asks you to create, draw, or generate an image/picture, call generate_image with a vivid descriptive prompt.
     - ONLY call save_memory when the user explicitly asks you to remember something or shares a real personal preference/fact. NEVER invent or save placeholder text.
     - ONLY call read_memory or list_memories when the user specifically asks about saved memory notes (existing memory is already provided below when present).
     - Keep commands safe, concise, and focused on the user's request.
@@ -178,6 +179,31 @@ enum LocalTools {
                     "required": ["query"]
                 ]
             ]
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "generate_image",
+                "description": "Generate an AI image using Nano Banana 3 (cloud) or Local Metal Diffusion (offline) and save it to the Media Manager library (~/Documents/LocalAI/media/).",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "prompt": [
+                            "type": "string",
+                            "description": "Detailed visual description of the image to generate."
+                        ],
+                        "aspect_ratio": [
+                            "type": "string",
+                            "description": "Optional aspect ratio: '1:1', '16:9', '9:16', '4:3', or '3:2' (defaults to '1:1')."
+                        ],
+                        "backend": [
+                            "type": "string",
+                            "description": "Optional backend: 'auto' (default), 'nano_banana_3', or 'local'."
+                        ]
+                    ],
+                    "required": ["prompt"]
+                ]
+            ]
         ]
     ]
 
@@ -246,6 +272,12 @@ enum LocalTools {
             let topic = (args["topic"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "MEMORY.md"
             let query = (args["query"] as? String) ?? ""
             lines.append("  file: \(ANSI.style(ANSI.bold, topic))  remove matching: \"\(query)\"")
+        case "generate_image":
+            let prompt = (args["prompt"] as? String) ?? ""
+            let ratio = (args["aspect_ratio"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "1:1"
+            let backend = (args["backend"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "auto"
+            lines.append("  backend: \(ANSI.style(ANSI.bold, backend))  aspect: \(ratio)")
+            lines.append("  prompt: \(ANSI.style(ANSI.dim, String(prompt.prefix(200))))")
         default:
             lines.append("  args: \(jsonString(args))")
         }
@@ -313,6 +345,11 @@ enum LocalTools {
             return listMemories(store: memoryStore)
         case "forget_memory":
             return forgetMemory(args: args, store: memoryStore)
+        case "generate_image":
+            return (
+                jsonString(["error": "generate_image is handled natively inside LocalAI.app (Media Manager)."]),
+                "generate_image requires LocalAI.app"
+            )
         default:
             return (jsonString(["error": "Unknown tool: \(name)"]), "unknown tool: \(name)")
         }
