@@ -31,12 +31,18 @@ final class MemoryStore {
     static let defaultMainFileName = "MEMORY.md"
     static let defaultMaxPromptChars = 2600
 
-    /// Shared store defaulting to `~/Documents/LocalAI/memory` (or `LOCAL_AI_MEMORY_DIR` env override).
+    /// Shared store defaulting to `~/Documents/LocalAI/memory` (or `LOCAL_AI_MEMORY_DIR` env / Settings override).
     static var shared: MemoryStore {
         if let env = ProcessInfo.processInfo.environment["LOCAL_AI_MEMORY_DIR"],
            !env.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return MemoryStore(directory: expandPath(env))
         }
+        #if os(macOS)
+        if let saved = UserDefaults.standard.string(forKey: "local_ai_storage_memoryFiles"),
+           !saved.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return MemoryStore(directory: expandPath(saved))
+        }
+        #endif
         return MemoryStore(directory: expandPath("~/Documents/LocalAI/memory"))
     }
 

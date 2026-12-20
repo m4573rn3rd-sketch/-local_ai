@@ -253,14 +253,17 @@ final class ChatViewModel: ObservableObject {
         return "\(core)\nCurrent working directory: \(workingDirectory.path)"
     }
 
-    let memoryStore: MemoryStore
-    let historyStore: ChatHistoryStore
-    let workspaceStore: WorkspaceStateStore
+    @Published var storageRevision: Int = 0
+    var memoryStore: MemoryStore
+    var historyStore: ChatHistoryStore
+    var workspaceStore: WorkspaceStateStore
     private var isRestoringWorkspace: Bool = false
+    private var storageChangeObserver: NSObjectProtocol?
+    private let usesDefaultStorageLocations: Bool
     let voice = VoiceController()
     let externalAPIs: ExternalAPISettingsStore
     let mcpStore: MCPSettingsStore
-    let modelsDir = expandPath("~/Downloads/source/llm_modles")
+    var modelsDir: URL = StorageLocations.directory(for: .llmModels)
     lazy var downloader: ModelDownloadManager = {
         let mgr = ModelDownloadManager(modelsDir: modelsDir)
         mgr.onModelsChanged = { [weak self] in
@@ -311,17 +314,21 @@ final class ChatViewModel: ObservableObject {
     private var currentSessionFolderID: UUID? = nil
 
     init(
-        memoryStore: MemoryStore = .shared,
-        historyStore: ChatHistoryStore = .shared,
+        memoryStore: MemoryStore? = nil,
+        historyStore: ChatHistoryStore? = nil,
         externalAPIs: ExternalAPISettingsStore? = nil,
         mcpStore: MCPSettingsStore? = nil,
         autoLoadModel: Bool = true,
         isSecondaryWindow: Bool = false
     ) {
         self.isSecondaryWindow = isSecondaryWindow
-        self.memoryStore = memoryStore
-        self.historyStore = historyStore
-        self.workspaceStore = WorkspaceStateStore(directory: historyStore.directory)
+        self.usesDefaultStorageLocations = (memoryStore == nil && historyStore == nil)
+        let resolvedMem = memoryStore ?? MemoryStore.shared
+        let resolvedHist = historyStore ?? ChatHistoryStore.shared
+        self.memoryStore = resolvedMem
+        self.historyStore = resolvedHist
+        self.workspaceStore = WorkspaceStateStore(directory: resolvedHist.directory)
+        self.modelsDir = StorageLocations.directory(for: .llmModels)
         self.externalAPIs = externalAPIs ?? ExternalAPISettingsStore()
         self.mcpStore = mcpStore ?? MCPSettingsStore()
         voice.onTranscriptUpdate = { [weak self] transcript in
@@ -331,6 +338,17 @@ final class ChatViewModel: ObservableObject {
             guard let self else { return }
             self.inputText = transcript
             self.sendMessage()
+        }
+        if usesDefaultStorageLocations {
+            storageChangeObserver = NotificationCenter.default.addObserver(
+                forName: .localAIStorageLocationsDidChange,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.reloadStorageLocations()
+                }
+            }
         }
         refreshMemoryFiles()
         refreshHistory()
@@ -358,6 +376,57 @@ final class ChatViewModel: ObservableObject {
                 modelStatus = "No .gguf model found — click Open GGUF or select an External API"
             }
         }
+    }
+
+    deinit {
+        if let obs = storageChangeObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
+
+    func storageDirectory(for kind: StorageLocationKind) -> URL {
+        StorageLocations.directory(for: kind)
+    }
+
+    func chooseStorageLocation(for kind: StorageLocationKind) {
+        let panel = NSOpenPanel()
+        panel.title = "Choose \(kind.title) Folder"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = StorageLocations.directory(for: kind)
+        if panel.runModal() == .OK, let url = panel.url {
+            StorageLocations.setDirectory(url, for: kind)
+        }
+    }
+
+    func resetStorageLocation(for kind: StorageLocationKind) {
+        StorageLocations.setDirectory(nil, for: kind)
+    }
+
+    func resetAllStorageLocations() {
+        StorageLocations.resetAll()
+    }
+
+    func openStorageLocationInFinder(for kind: StorageLocationKind) {
+        let dir = StorageLocations.directory(for: kind)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(dir)
+    }
+
+    func reloadStorageLocations() {
+        modelsDir = StorageLocations.directory(for: .llmModels)
+        downloader.modelsDir = modelsDir
+        memoryStore = MemoryStore.shared
+        historyStore = ChatHistoryStore.shared
+        workspaceStore = WorkspaceStateStore(directory: historyStore.directory)
+        mediaManager.reloadStorageLocations()
+        refreshModels()
+        refreshMemoryFiles()
+        refreshHistory()
+        refreshSystemMessage()
+        storageRevision &+= 1
     }
 
     func chooseWorkingDirectoryPanel() {

@@ -470,10 +470,109 @@ struct PersistedHistoryArchive: Codable {
     }
 }
 
+extension Notification.Name {
+    static let localAIStorageLocationsDidChange = Notification.Name("LocalAIStorageLocationsDidChange")
+}
+
+/// Configurable user-chosen save directories under File → Settings & Models (`⌘,`).
+enum StorageLocationKind: String, CaseIterable, Identifiable {
+    case llmModels
+    case imageModels
+    case generatedMedia
+    case memoryFiles
+    case chatHistory
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .llmModels: return "LLM Models (.gguf)"
+        case .imageModels: return "Image Models (.gguf / .safetensors)"
+        case .generatedMedia: return "Generated Media (Images)"
+        case .memoryFiles: return "Markdown Memory (.md)"
+        case .chatHistory: return "Chat & Tool History"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .llmModels: return "cpu"
+        case .imageModels: return "photo.artframe"
+        case .generatedMedia: return "photo.stack"
+        case .memoryFiles: return "doc.text"
+        case .chatHistory: return "clock.arrow.circlepath"
+        }
+    }
+
+    var userDefaultsKey: String {
+        "local_ai_storage_\(rawValue)"
+    }
+
+    var defaultPathString: String {
+        switch self {
+        case .llmModels: return "~/Downloads/source/llm_modles"
+        case .imageModels: return "~/Downloads/source/image_models"
+        case .generatedMedia: return "~/Documents/LocalAI/media"
+        case .memoryFiles: return "~/Documents/LocalAI/memory"
+        case .chatHistory: return "~/Documents/LocalAI/history"
+        }
+    }
+
+    var defaultDirectory: URL {
+        expandPath(defaultPathString).standardizedFileURL
+    }
+}
+
+enum StorageLocations {
+    static func directory(for kind: StorageLocationKind, defaults: UserDefaults = .standard) -> URL {
+        if let raw = defaults.string(forKey: kind.userDefaultsKey),
+           !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return expandPath(raw).standardizedFileURL
+        }
+        return kind.defaultDirectory
+    }
+
+    static func isCustomized(_ kind: StorageLocationKind, defaults: UserDefaults = .standard) -> Bool {
+        guard let raw = defaults.string(forKey: kind.userDefaultsKey),
+              !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        return expandPath(raw).standardizedFileURL != kind.defaultDirectory
+    }
+
+    static func setDirectory(_ url: URL?, for kind: StorageLocationKind, defaults: UserDefaults = .standard) {
+        if let url {
+            let std = url.standardizedFileURL
+            try? FileManager.default.createDirectory(at: std, withIntermediateDirectories: true)
+            defaults.set(std.path, forKey: kind.userDefaultsKey)
+        } else {
+            defaults.removeObject(forKey: kind.userDefaultsKey)
+        }
+        NotificationCenter.default.post(name: .localAIStorageLocationsDidChange, object: kind.rawValue)
+    }
+
+    static func resetAll(defaults: UserDefaults = .standard) {
+        for kind in StorageLocationKind.allCases {
+            defaults.removeObject(forKey: kind.userDefaultsKey)
+        }
+        NotificationCenter.default.post(name: .localAIStorageLocationsDidChange, object: nil)
+    }
+
+    static func displayPath(for url: URL) -> String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let path = url.standardizedFileURL.path
+        if path == home { return "~" }
+        if path.hasPrefix(home + "/") {
+            return "~" + String(path.dropFirst(home.count))
+        }
+        return path
+    }
+}
+
 /// Manages persistent chat session history, conversation folders, tool execution logs, and Markdown/JSON conversation import & export.
 final class ChatHistoryStore {
     static var shared: ChatHistoryStore {
-        ChatHistoryStore(directory: expandPath("~/Documents/LocalAI/history"))
+        ChatHistoryStore(directory: StorageLocations.directory(for: .chatHistory))
     }
 
     let directory: URL

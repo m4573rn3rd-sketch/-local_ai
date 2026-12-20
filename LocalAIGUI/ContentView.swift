@@ -1241,6 +1241,110 @@ struct SettingsSheetView: View {
                         .padding(6)
                     }
 
+                    // 1b. Storage & Save Locations
+                    GroupBox("Storage & Save Locations") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Choose where Local AI saves downloaded models, generated images, Markdown memory files, chat history, and default tool work.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+
+                            // Trigger SwiftUI refresh whenever any storage folder changes
+                            let _ = viewModel.storageRevision
+
+                            ForEach(StorageLocationKind.allCases) { kind in
+                                let currentURL = viewModel.storageDirectory(for: kind)
+                                let customized = StorageLocations.isCustomized(kind)
+                                HStack(spacing: 8) {
+                                    Image(systemName: kind.systemImage)
+                                        .foregroundStyle(Color.accentColor)
+                                        .frame(width: 16)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(kind.title)
+                                            .font(.subheadline.weight(.medium))
+                                        Text(StorageLocations.displayPath(for: currentURL))
+                                            .font(.caption2.monospaced())
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                            .textSelection(.enabled)
+                                    }
+                                    Spacer()
+                                    Button("Choose…") {
+                                        viewModel.chooseStorageLocation(for: kind)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+
+                                    Button {
+                                        viewModel.openStorageLocationInFinder(for: kind)
+                                    } label: {
+                                        Image(systemName: "folder")
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .help("Reveal in Finder")
+
+                                    if customized {
+                                        Button {
+                                            viewModel.resetStorageLocation(for: kind)
+                                        } label: {
+                                            Image(systemName: "arrow.counterclockwise")
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                        .help("Reset to default (\(kind.defaultPathString))")
+                                    }
+                                }
+                                .padding(.vertical, 2)
+                            }
+
+                            Divider()
+
+                            // Active Working Folder for Local Tools (run_command / list_dir)
+                            HStack(spacing: 8) {
+                                Image(systemName: "folder.badge.gearshape")
+                                    .foregroundStyle(Color.accentColor)
+                                    .frame(width: 16)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("Working Folder (Local Tools)")
+                                        .font(.subheadline.weight(.medium))
+                                    Text(StorageLocations.displayPath(for: viewModel.workingDirectory))
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                                Spacer()
+                                Button("Choose…") {
+                                    viewModel.chooseWorkingDirectoryPanel()
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+
+                                Button {
+                                    viewModel.openWorkingDirectoryInFinder()
+                                } label: {
+                                    Image(systemName: "folder")
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .help("Open Working Folder in Finder")
+                            }
+                            .padding(.vertical, 2)
+
+                            HStack {
+                                Spacer()
+                                Button("Reset All Locations to Defaults") {
+                                    viewModel.resetAllStorageLocations()
+                                }
+                                .buttonStyle(.link)
+                                .font(.caption)
+                                .disabled(!StorageLocationKind.allCases.contains(where: { StorageLocations.isCustomized($0) }))
+                            }
+                        }
+                        .padding(6)
+                    }
+
                     // 2. Voice & Audio (Spoken Responses + Microphone)
                     GroupBox("Voice & Audio (Spoken Responses & Microphone)") {
                         VStack(alignment: .leading, spacing: 10) {
@@ -2110,7 +2214,7 @@ struct HelpSheetView: View {
                             Text("• Switch between local Apple Silicon .gguf models and Cloud APIs (Google Gemini, OpenAI ChatGPT, Anthropic Claude) from the top Model dropdown — each Cloud provider opens a submenu so you can pick the exact model you want.")
                             Text("• Switching models automatically stops any active generation and unloads the previous Metal model before loading the next one to protect 8 GB Macs from memory crashes.")
                             Text("• Add your Gemini, ChatGPT, or Claude API keys in Settings (⌘,) → External APIs. Keys are stored privately (0600) in ~/Library/Application Support/LocalAI/api_keys.json and never committed to Git.")
-                            Text("• Open Settings & Models (⌘,) to download Qwen 3.5, Microsoft Phi-4-mini, Google Gemma 3n (E2B / E4B), Gemma 3, Llama 3.2, or any custom Hugging Face .gguf URL.")
+                            Text("• Open Settings & Models (⌘,) to download Qwen 3.5, Microsoft Phi-4-mini, Google Gemma 3n (E2B / E4B), Gemma 3, Llama 3.2, or any custom Hugging Face .gguf URL, and customize your Storage & Save Locations (LLM models, image models, generated media, Markdown memory, chat history, and working folder).")
                         }
                         .font(.callout)
                         .frame(maxWidth: .infinity, alignment: .leading)

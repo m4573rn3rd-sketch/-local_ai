@@ -894,5 +894,24 @@ final class MemoryStoreTests: XCTestCase {
         win2Media.refreshLibrary()
         XCTAssertEqual(win2Media.items.count, 1)
         XCTAssertEqual(win2Media.items.first?.prompt, "Cross-window sync")
+
+        // 6. StorageLocations custom folder persistence & reset
+        let suiteName = "local_ai_storage_test_\(UUID().uuidString)"
+        let testDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { testDefaults.removePersistentDomain(forName: suiteName) }
+
+        for kind in StorageLocationKind.allCases {
+            XCTAssertFalse(StorageLocations.isCustomized(kind, defaults: testDefaults))
+            XCTAssertEqual(StorageLocations.directory(for: kind, defaults: testDefaults), kind.defaultDirectory)
+        }
+        let customMediaDir = tempDir.appendingPathComponent("custom_media_out")
+        StorageLocations.setDirectory(customMediaDir, for: .generatedMedia, defaults: testDefaults)
+        XCTAssertTrue(StorageLocations.isCustomized(.generatedMedia, defaults: testDefaults))
+        XCTAssertEqual(StorageLocations.directory(for: .generatedMedia, defaults: testDefaults), customMediaDir.standardizedFileURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: customMediaDir.path))
+
+        StorageLocations.resetAll(defaults: testDefaults)
+        XCTAssertFalse(StorageLocations.isCustomized(.generatedMedia, defaults: testDefaults))
+        XCTAssertEqual(StorageLocations.directory(for: .generatedMedia, defaults: testDefaults), StorageLocationKind.generatedMedia.defaultDirectory)
     }
 }
