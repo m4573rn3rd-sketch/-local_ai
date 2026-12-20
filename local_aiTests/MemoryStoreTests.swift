@@ -816,4 +816,54 @@ final class MemoryStoreTests: XCTestCase {
         let decoded = try JSONDecoder().decode(PersistedChatMessage.self, from: encoded)
         XCTAssertEqual(decoded.generatedImagePaths, ["/tmp/sample.png"])
     }
+
+    @MainActor
+    func testTruncatedToolCallStrippingParentFileGuardAndMediaModeToggle() throws {
+        // 1. Truncated/unclosed <tool_call> never leaks raw XML into visible chat text
+        let rawTruncated = "<tool_call>\n<function=write_file>\n<parameter=content>\n* { margin: 0;"
+        let parsed = QwenChatFormatter.extractToolCalls(from: rawTruncated)
+        XCTAssertTrue(parsed.toolCalls.isEmpty)
+        XCTAssertFalse(parsed.visibleText.contains("<tool_call>"))
+        XCTAssertTrue(parsed.visibleText.contains("max token"))
+
+        let withPrefix = "Here is the update.\n<tool_call>\n<function=write_file>\npartial"
+        let parsed2 = QwenChatFormatter.extractToolCalls(from: withPrefix)
+        XCTAssertEqual(parsed2.visibleText, "Here is the update.")
+        XCTAssertTrue(parsed2.toolCalls.isEmpty)
+
+        // 2. write_file reports a clear diagnostic if parent path is an existing regular file
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let blockerFile = tempDir.appendingPathComponent("blocker_file")
+        try "not a dir".write(to: blockerFile, atomically: true, encoding: .utf8)
+        let childPath = blockerFile.appendingPathComponent("index.html").path
+        let (resJSON, summary) = LocalTools.execute(
+            name: "write_file",
+            args: ["path": childPath, "content": "<h1>hi</h1>"],
+            memoryStore: MemoryStore(directory: tempDir.appendingPathComponent("mem"))
+        )
+        XCTAssertTrue(summary.contains("regular file already exists"))
+        XCTAssertTrue(LocalTools.isErrorResult(resJSON, summary: summary))
+        XCTAssertFalse(LocalTools.isErrorResult("{\"ok\":true}", summary: "wrote 12 chars"))
+        XCTAssertTrue(LocalTools.isErrorResult("{\"exit_code\":1}", summary: "exit 1 — fail"))
+
+        // 3. MediaManagerViewModel backend & MCP server selection for Toolbar Media Mode
+        let apiStore = ExternalAPISettingsStore(storageURL: tempDir.appendingPathComponent("keys.json"))
+        let mcpStore = MCPSettingsStore(storageURL: tempDir.appendingPathComponent("mcp.json"))
+        let srv = mcpStore.addServer(name: "Remote Studio", url: "http://127.0.0.1:8090/mcp")
+        let mediaVM = MediaManagerViewModel(
+            store: MediaLibraryStore(directory: tempDir.appendingPathComponent("media-mode")),
+            imageModelsDir: tempDir.appendingPathComponent("img-models"),
+            externalAPIs: apiStore,
+            mcpStore: mcpStore
+        )
+        mediaVM.selectedBackend = .nanoBanana3
+        XCTAssertEqual(mediaVM.selectedBackend.shortName, "Nano Banana 3")
+        XCTAssertTrue(mediaVM.selectedBackend.isCloud)
+
+        mediaVM.selectedBackend = .mcpServer
+        mediaVM.selectedMCPServerID = srv.id
+        XCTAssertEqual(mediaVM.selectedMCPServer()?.name, "Remote Studio")
+        XCTAssertFalse(mediaVM.selectedBackend.isCloud)
+        XCTAssertEqual(mediaVM.availableMCPServers.count, 1)
+    }
 }

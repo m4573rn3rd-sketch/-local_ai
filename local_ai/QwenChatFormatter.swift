@@ -399,9 +399,6 @@ enum QwenChatFormatter {
 
         let nsText = rawText as NSString
         let matches = blockRegex.matches(in: rawText, range: NSRange(location: 0, length: nsText.length))
-        guard !matches.isEmpty else {
-            return (rawText.trimmingCharacters(in: .whitespacesAndNewlines), [])
-        }
 
         var toolCalls: [ToolCallItem] = []
         for (i, match) in matches.enumerated() {
@@ -411,11 +408,22 @@ enum QwenChatFormatter {
             }
         }
 
-        let stripped = blockRegex.stringByReplacingMatches(
+        var stripped = blockRegex.stringByReplacingMatches(
             in: rawText,
             range: NSRange(location: 0, length: nsText.length),
             withTemplate: ""
-        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+
+        // Strip any truncated/unclosed <tool_call> block (e.g. when hitting max_tokens mid-tool-call)
+        var hadTruncatedToolCall = false
+        if let unclosedRange = stripped.range(of: "<tool_call>", options: .caseInsensitive) {
+            stripped = String(stripped[..<unclosedRange.lowerBound])
+            hadTruncatedToolCall = true
+        }
+        stripped = stripped.trimmingCharacters(in: .whitespacesAndNewlines)
+        if hadTruncatedToolCall && toolCalls.isEmpty && stripped.isEmpty {
+            stripped = "*(Response reached the max token limit while preparing a tool call. Increase Max Tokens in Model Controls or ask me to continue.)*"
+        }
 
         return (stripped, toolCalls)
     }
