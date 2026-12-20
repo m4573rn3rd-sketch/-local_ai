@@ -913,5 +913,23 @@ final class MemoryStoreTests: XCTestCase {
         StorageLocations.resetAll(defaults: testDefaults)
         XCTAssertFalse(StorageLocations.isCustomized(.generatedMedia, defaults: testDefaults))
         XCTAssertEqual(StorageLocations.directory(for: .generatedMedia, defaults: testDefaults), StorageLocationKind.generatedMedia.defaultDirectory)
+
+        // 7. Folder tab color presets, hex round-trip, rename & color persistence
+        let rgb = try XCTUnwrap(FolderTabColorPreset.parseRGB(from: "#2F80ED"))
+        XCTAssertEqual(FolderTabColorPreset.hexString(r: rgb.r, g: rgb.g, b: rgb.b), "#2F80ED")
+        XCTAssertNil(FolderTabColorPreset.parseRGB(from: "not-hex"))
+
+        let histDir = tempDir.appendingPathComponent("folder-color-hist")
+        let histStore = ChatHistoryStore(directory: histDir)
+        let (created, _) = histStore.createFolder(name: "Work", icon: "briefcase", colorHex: "#AF52DE")
+        XCTAssertEqual(created.colorHex, "#AF52DE")
+
+        let renamedArch = histStore.renameFolder(id: created.id, name: "Engineering", icon: "terminal", colorHex: .some("#30A46C"))
+        XCTAssertEqual(renamedArch.folders.first?.name, "Engineering")
+        XCTAssertEqual(renamedArch.folders.first?.icon, "terminal")
+        XCTAssertEqual(renamedArch.folders.first?.colorHex, "#30A46C")
+
+        let resetArch = histStore.setFolderColor(id: created.id, colorHex: nil)
+        XCTAssertNil(resetArch.folders.first?.colorHex)
     }
 }

@@ -177,11 +177,78 @@ enum CrossModelContextBuilder {
     }
 }
 
+struct FolderTabColorPreset: Identifiable, Equatable, Hashable {
+    let id: String
+    let name: String
+    let hex: String   // "#RRGGBB"
+
+    static let presets: [FolderTabColorPreset] = [
+        FolderTabColorPreset(id: "blue", name: "Blue", hex: "#2F80ED"),
+        FolderTabColorPreset(id: "indigo", name: "Indigo", hex: "#5856D6"),
+        FolderTabColorPreset(id: "purple", name: "Purple", hex: "#AF52DE"),
+        FolderTabColorPreset(id: "pink", name: "Pink", hex: "#FF2D55"),
+        FolderTabColorPreset(id: "red", name: "Red", hex: "#E5484D"),
+        FolderTabColorPreset(id: "orange", name: "Orange", hex: "#FF9500"),
+        FolderTabColorPreset(id: "amber", name: "Amber", hex: "#D99B00"),
+        FolderTabColorPreset(id: "green", name: "Green", hex: "#30A46C"),
+        FolderTabColorPreset(id: "teal", name: "Teal", hex: "#12A594"),
+        FolderTabColorPreset(id: "slate", name: "Slate", hex: "#64748B")
+    ]
+
+    /// Parses a `#RRGGBB` or `RRGGBB` hex string into normalized `(r, g, b)` components (`0...1`).
+    static func parseRGB(from rawHex: String?) -> (r: Double, g: Double, b: Double)? {
+        guard let raw = rawHex?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        let cleaned = raw.hasPrefix("#") ? String(raw.dropFirst()) : raw
+        guard cleaned.count == 6, let value = UInt64(cleaned, radix: 16) else { return nil }
+        let r = Double((value >> 16) & 0xFF) / 255.0
+        let g = Double((value >> 8) & 0xFF) / 255.0
+        let b = Double(value & 0xFF) / 255.0
+        return (r, g, b)
+    }
+
+    static func hexString(r: Double, g: Double, b: Double) -> String {
+        let ri = max(0, min(255, Int((r * 255.0).rounded())))
+        let gi = max(0, min(255, Int((g * 255.0).rounded())))
+        let bi = max(0, min(255, Int((b * 255.0).rounded())))
+        return String(format: "#%02X%02X%02X", ri, gi, bi)
+    }
+}
+
 struct ConversationFolder: Codable, Identifiable, Equatable, Hashable {
     var id: UUID = UUID()
     var name: String
     var icon: String = "folder"
+    var colorHex: String? = nil
     var createdAt: Date = Date()
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, icon, colorHex, createdAt
+    }
+
+    init(
+        id: UUID = UUID(),
+        name: String,
+        icon: String = "folder",
+        colorHex: String? = nil,
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.name = name
+        self.icon = icon
+        self.colorHex = colorHex
+        self.createdAt = createdAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decode(String.self, forKey: .name)
+        icon = try c.decodeIfPresent(String.self, forKey: .icon) ?? "folder"
+        colorHex = try c.decodeIfPresent(String.self, forKey: .colorHex)
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+    }
 
     static let availableIcons: [String] = [
         "folder",
@@ -670,11 +737,13 @@ final class ChatHistoryStore {
 
     // MARK: - Folders
 
-    func createFolder(name: String, icon: String = "folder") -> (folder: ConversationFolder, archive: PersistedHistoryArchive) {
+    func createFolder(name: String, icon: String = "folder", colorHex: String? = nil) -> (folder: ConversationFolder, archive: PersistedHistoryArchive) {
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanHex = colorHex?.trimmingCharacters(in: .whitespacesAndNewlines)
         let folder = ConversationFolder(
             name: cleanName.isEmpty ? "New Folder" : cleanName,
-            icon: icon.isEmpty ? "folder" : icon
+            icon: icon.isEmpty ? "folder" : icon,
+            colorHex: (cleanHex?.isEmpty == false) ? cleanHex : nil
         )
         var archive = loadArchive()
         archive.folders.append(folder)
@@ -682,7 +751,7 @@ final class ChatHistoryStore {
         return (folder, archive)
     }
 
-    func renameFolder(id: UUID, name: String, icon: String? = nil) -> PersistedHistoryArchive {
+    func renameFolder(id: UUID, name: String, icon: String? = nil, colorHex: String?? = nil) -> PersistedHistoryArchive {
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         var archive = loadArchive()
         if let idx = archive.folders.firstIndex(where: { $0.id == id }) {
@@ -692,6 +761,20 @@ final class ChatHistoryStore {
             if let icon, !icon.isEmpty {
                 archive.folders[idx].icon = icon
             }
+            if let updatedColor = colorHex {
+                let clean = updatedColor?.trimmingCharacters(in: .whitespacesAndNewlines)
+                archive.folders[idx].colorHex = (clean?.isEmpty == false) ? clean : nil
+            }
+            saveArchive(archive)
+        }
+        return archive
+    }
+
+    func setFolderColor(id: UUID, colorHex: String?) -> PersistedHistoryArchive {
+        var archive = loadArchive()
+        if let idx = archive.folders.firstIndex(where: { $0.id == id }) {
+            let clean = colorHex?.trimmingCharacters(in: .whitespacesAndNewlines)
+            archive.folders[idx].colorHex = (clean?.isEmpty == false) ? clean : nil
             saveArchive(archive)
         }
         return archive
