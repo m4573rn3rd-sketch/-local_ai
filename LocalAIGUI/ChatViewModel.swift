@@ -36,9 +36,17 @@ final class ChatViewModel: ObservableObject {
     @Published var isGenerating: Bool = false
     @Published var enableThinking: Bool = false
     @Published var enableTools: Bool = true
+    @Published var autoApproveMemory: Bool = UserDefaults.standard.object(forKey: "local_ai_auto_approve_memory") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(autoApproveMemory, forKey: "local_ai_auto_approve_memory")
+        }
+    }
+    @Published var memoryFiles: [MemoryFileInfo] = []
+    @Published var showMemorySheet: Bool = false
     @Published var temperature: Double = 0.7
     @Published var pendingApproval: PendingToolApproval?
 
+    let memoryStore = MemoryStore.shared
     private let modelsDir = expandPath("~/Downloads/source/llm_modles")
     private let baseSystemPrompt = "You are a helpful, concise, and accurate local AI assistant."
     private var engine: NativeLlamaActor?
@@ -47,12 +55,49 @@ final class ChatViewModel: ObservableObject {
     private var activeTask: Task<Void, Never>?
 
     init() {
-        apiMessages = [ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: enableTools)]
+        refreshMemoryFiles()
+        apiMessages = [ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: enableTools, memoryStore: memoryStore)]
         refreshModels()
         if let initial = selectedModelURL {
             loadModel(url: initial)
         } else {
             modelStatus = "No .gguf model found — click Open GGUF"
+        }
+    }
+
+    func refreshMemoryFiles() {
+        memoryFiles = memoryStore.listFiles()
+    }
+
+    func addMemoryNote(topic: String?, entry: String) throws {
+        _ = try memoryStore.appendEntry(topic: topic, entry: entry)
+        refreshMemoryFiles()
+        refreshSystemMessage()
+    }
+
+    func saveMemoryFile(topic: String?, content: String) throws {
+        _ = try memoryStore.writeFull(topic: topic, content: content)
+        refreshMemoryFiles()
+        refreshSystemMessage()
+    }
+
+    func deleteMemoryFile(topic: String) throws {
+        try memoryStore.deleteFile(topic: topic)
+        refreshMemoryFiles()
+        refreshSystemMessage()
+    }
+
+    func openMemoryFolderInFinder() {
+        try? memoryStore.ensureDirectory()
+        NSWorkspace.shared.open(memoryStore.directory)
+    }
+
+    private func refreshSystemMessage() {
+        let sys = ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: enableTools, memoryStore: memoryStore)
+        if apiMessages.isEmpty {
+            apiMessages = [sys]
+        } else {
+            apiMessages[0] = sys
         }
     }
 
@@ -111,7 +156,8 @@ final class ChatViewModel: ObservableObject {
         stopGenerating()
         messages.removeAll()
         approvedTools.removeAll()
-        apiMessages = [ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: enableTools)]
+        refreshMemoryFiles()
+        apiMessages = [ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: enableTools, memoryStore: memoryStore)]
         if let eng = engine {
             Task { await eng.resetCache() }
         }
@@ -154,7 +200,7 @@ final class ChatViewModel: ObservableObject {
 
         inputText = ""
         messages.append(ChatMessageItem(role: .user, content: trimmed))
-        apiMessages[0] = ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: enableTools)
+        refreshSystemMessage()
         apiMessages.append(["role": "user", "content": trimmed])
         isGenerating = true
 
@@ -245,7 +291,8 @@ final class ChatViewModel: ObservableObject {
                     }
 
                     let decision: LocalTools.ConfirmationDecision
-                    if approvedTools.contains(tc.name) {
+                    if approvedTools.contains(tc.name)
+                        || (autoApproveMemory && LocalTools.memoryToolNames.contains(tc.name)) {
                         decision = .allow
                     } else {
                         let preview = LocalTools.formatPreview(name: tc.name, args: parsedArgs)
@@ -277,9 +324,14 @@ final class ChatViewModel: ObservableObject {
                         ])
                     case .allow:
                         let toolName = tc.name
+                        let store = memoryStore
                         let (resultStr, summary) = await Task.detached(priority: .userInitiated) {
-                            LocalTools.execute(name: toolName, args: parsedArgs)
+                            LocalTools.execute(name: toolName, args: parsedArgs, memoryStore: store)
                         }.value
+                        if LocalTools.memoryToolNames.contains(toolName) {
+                            refreshMemoryFiles()
+                            refreshSystemMessage()
+                        }
                         messages.append(ChatMessageItem(role: .tool, content: summary, toolName: tc.name))
                         apiMessages.append([
                             "role": "tool",

@@ -42,6 +42,12 @@ struct LocalAIGUIApp: App {
             }
 
             CommandGroup(after: .newItem) {
+                Button("Memory Files (.md)") {
+                    viewModel.refreshMemoryFiles()
+                    viewModel.showMemorySheet = true
+                }
+                .keyboardShortcut("m", modifiers: .command)
+
                 Button("Clear Conversation") {
                     viewModel.clearConversation()
                 }

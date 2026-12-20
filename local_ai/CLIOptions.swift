@@ -195,10 +195,18 @@ enum ModelStore {
 }
 
 enum ConversationStore {
-    static func buildSystemMessage(base: String, toolsEnabled: Bool) -> [String: Any] {
-        [
+    static func buildSystemMessage(
+        base: String,
+        toolsEnabled: Bool,
+        memoryStore: MemoryStore? = nil
+    ) -> [String: Any] {
+        var content = toolsEnabled ? (base + LocalTools.systemAddendum) : base
+        if let memoryBlock = memoryStore?.systemPromptBlock() {
+            content += memoryBlock
+        }
+        return [
             "role": "system",
-            "content": toolsEnabled ? (base + LocalTools.systemAddendum) : base
+            "content": content
         ]
     }
 

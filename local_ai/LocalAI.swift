@@ -67,6 +67,9 @@ struct LocalAI {
           \(ANSI.style(ANSI.cyan, "/think [on|off|hide]"))  Toggle reasoning/thinking mode
           \(ANSI.style(ANSI.cyan, "/temp <0.0-2.0>"))       Set sampling temperature
           \(ANSI.style(ANSI.cyan, "/models"))               List .gguf models in the models directory
+          \(ANSI.style(ANSI.cyan, "/memory [topic|open]"))  View .md memory files or open memory folder in Finder
+          \(ANSI.style(ANSI.cyan, "/remember <note>"))      Save a note to MEMORY.md (or '/remember topic: note')
+          \(ANSI.style(ANSI.cyan, "/forget <text>"))        Remove matching lines from MEMORY.md
           \(ANSI.style(ANSI.cyan, "/save [file.md]"))       Save conversation to Markdown
           \(ANSI.style(ANSI.cyan, "exit")) / \(ANSI.style(ANSI.cyan, "/exit")) / \(ANSI.style(ANSI.cyan, "/quit"))  Exit (or Control+C / Control+D)
           \(ANSI.style(ANSI.dim, "Tip: Press Control+C while generating to stop just the current reply."))
@@ -170,9 +173,10 @@ struct LocalAI {
             Darwin.exit(1)
         }
 
+        let memoryStore = MemoryStore.shared
         var baseSystemPrompt = options.systemPrompt
         var messages: [[String: Any]] = [
-            ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools)
+            ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools, memoryStore: memoryStore)
         ]
         var approvedTools = Set<String>()
 
@@ -228,7 +232,7 @@ struct LocalAI {
                 case "/help", "/h":
                     printInteractiveHelp()
                 case "/clear":
-                    messages = [ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools)]
+                    messages = [ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools, memoryStore: memoryStore)]
                     approvedTools.removeAll()
                     if let eng = nativeEngine {
                         await eng.resetCache()
@@ -237,7 +241,7 @@ struct LocalAI {
                 case "/system":
                     if !rest.isEmpty {
                         baseSystemPrompt = rest
-                        messages[0] = ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools)
+                        messages[0] = ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools, memoryStore: memoryStore)
                         TerminalIO.writeOut(ANSI.style(ANSI.dim, "System prompt updated.\n\n"))
                     } else {
                         TerminalIO.writeOut(ANSI.style(ANSI.dim, "System prompt: \(baseSystemPrompt)\n\n"))
@@ -248,7 +252,7 @@ struct LocalAI {
                     case "off", "false", "0": backend.enableTools = false
                     default: backend.enableTools.toggle()
                     }
-                    messages[0] = ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools)
+                    messages[0] = ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools, memoryStore: memoryStore)
                     TerminalIO.writeOut(ANSI.style(ANSI.dim, "Tools: \(backend.enableTools ? "on" : "off")\n\n"))
                 case "/think":
                     switch rest.lowercased() {
@@ -287,6 +291,70 @@ struct LocalAI {
                         }
                         TerminalIO.writeOut("\n")
                     }
+                case "/memory":
+                    if rest.lowercased() == "open" {
+                        try? memoryStore.ensureDirectory()
+                        let p = Process()
+                        p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+                        p.arguments = [memoryStore.directory.path]
+                        try? p.run()
+                        TerminalIO.writeOut(ANSI.style(ANSI.dim, "Opened \(memoryStore.directory.path) in Finder.\n\n"))
+                    } else if !rest.isEmpty {
+                        do {
+                            let content = try memoryStore.read(topic: rest)
+                            TerminalIO.writeOut(content + "\n\n")
+                        } catch {
+                            TerminalIO.writeOut(ANSI.style(ANSI.yellow, "\(error.localizedDescription)\n\n"))
+                        }
+                    } else {
+                        let files = memoryStore.listFiles()
+                        if files.isEmpty {
+                            TerminalIO.writeOut(ANSI.style(ANSI.dim, "No memory files yet in \(memoryStore.directory.path). Use /remember <note> or ask the AI to remember something.\n\n"))
+                        } else {
+                            TerminalIO.writeOut(ANSI.style(ANSI.bold, "Memory files (\(memoryStore.directory.path)):\n"))
+                            for f in files {
+                                TerminalIO.writeOut("  - \(f.name) (\(f.bytes) bytes)\n")
+                            }
+                            if let main = try? memoryStore.read(topic: nil) {
+                                TerminalIO.writeOut("\n" + main + "\n")
+                            }
+                            TerminalIO.writeOut("\n")
+                        }
+                    }
+                case "/remember":
+                    if rest.isEmpty {
+                        TerminalIO.writeOut(ANSI.style(ANSI.yellow, "Usage: /remember <note>  or  /remember <topic>: <note>\n\n"))
+                    } else {
+                        var topic: String? = nil
+                        var entry = rest
+                        if let colon = rest.firstIndex(of: ":") {
+                            let candidate = String(rest[..<colon]).trimmingCharacters(in: .whitespaces)
+                            let remainder = String(rest[rest.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+                            if !candidate.isEmpty && !remainder.isEmpty && candidate.count <= 32 && !candidate.contains(" ") {
+                                topic = candidate
+                                entry = remainder
+                            }
+                        }
+                        do {
+                            let url = try memoryStore.appendEntry(topic: topic, entry: entry)
+                            messages[0] = ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools, memoryStore: memoryStore)
+                            TerminalIO.writeOut(ANSI.style(ANSI.green, "Saved to \(url.path)\n\n"))
+                        } catch {
+                            TerminalIO.writeOut(ANSI.style(ANSI.red, "Failed to save memory: \(error.localizedDescription)\n\n"))
+                        }
+                    }
+                case "/forget":
+                    if rest.isEmpty {
+                        TerminalIO.writeOut(ANSI.style(ANSI.yellow, "Usage: /forget <matching text>\n\n"))
+                    } else {
+                        do {
+                            let count = try memoryStore.forget(topic: nil, matching: rest)
+                            messages[0] = ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools, memoryStore: memoryStore)
+                            TerminalIO.writeOut(ANSI.style(ANSI.dim, "Removed \(count) matching line(s) from MEMORY.md.\n\n"))
+                        } catch {
+                            TerminalIO.writeOut(ANSI.style(ANSI.yellow, "\(error.localizedDescription)\n\n"))
+                        }
+                    }
                 case "/save":
                     do {
                         let saved = try ConversationStore.save(messages, filename: rest.isEmpty ? nil : rest)
@@ -300,6 +368,7 @@ struct LocalAI {
                 continue
             }
 
+            messages[0] = ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: backend.enableTools, memoryStore: memoryStore)
             messages.append(["role": "user", "content": input])
             do {
                 let (timings, _) = try await TurnRunner.runTurnWithTools(

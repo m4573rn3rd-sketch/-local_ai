@@ -49,12 +49,23 @@ struct ContentView: View {
                 .help("Allow tool calls (with confirmation prompt)")
 
                 Button {
+                    viewModel.refreshMemoryFiles()
+                    viewModel.showMemorySheet = true
+                } label: {
+                    Label("Memory", systemImage: "doc.text")
+                }
+                .help("View, create & edit Markdown (.md) memory files (⌘M)")
+
+                Button {
                     viewModel.clearConversation()
                 } label: {
                     Label("Clear", systemImage: "trash")
                 }
                 .help("Clear conversation (⌘K)")
             }
+        }
+        .sheet(isPresented: $viewModel.showMemorySheet) {
+            MemoryManagerSheet(viewModel: viewModel)
         }
         .sheet(item: $viewModel.pendingApproval) { approval in
             ToolApprovalSheet(
@@ -82,7 +93,7 @@ struct ContentView: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer()
-            Text("In-process Metal • Tools \(viewModel.enableTools ? "On" : "Off")")
+            Text("In-process Metal • Tools \(viewModel.enableTools ? "On" : "Off") • Memory \(viewModel.memoryFiles.count) .md")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
         }
@@ -331,5 +342,231 @@ private struct ToolApprovalSheet: View {
         }
         .padding(20)
         .frame(width: 520)
+    }
+}
+
+private struct MemoryManagerSheet: View {
+    @ObservedObject var viewModel: ChatViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var selectedTopic: String = "memory"
+    @State private var editorText: String = ""
+    @State private var newTopicName: String = ""
+    @State private var quickNoteText: String = ""
+    @State private var feedbackMessage: String = ""
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Header
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Markdown Memory (.md)")
+                        .font(.title3.weight(.semibold))
+                    Text(viewModel.memoryStore.directory.path)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+                Spacer()
+                Button {
+                    viewModel.openMemoryFolderInFinder()
+                } label: {
+                    Label("Open in Finder", systemImage: "folder")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(14)
+
+            Divider()
+
+            HSplitView {
+                // Left sidebar: .md memory files + create new topic
+                VStack(spacing: 8) {
+                    List(selection: $selectedTopic) {
+                        if viewModel.memoryFiles.isEmpty {
+                            Text("MEMORY.md (new)")
+                                .foregroundStyle(.secondary)
+                                .tag("memory")
+                        } else {
+                            ForEach(viewModel.memoryFiles) { file in
+                                HStack {
+                                    Image(systemName: file.name == MemoryStore.defaultMainFileName ? "star.fill" : "doc.text")
+                                        .foregroundStyle(file.name == MemoryStore.defaultMainFileName ? .yellow : .secondary)
+                                        .font(.caption)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(file.name)
+                                            .font(.subheadline)
+                                            .lineLimit(1)
+                                        Text("\(file.bytes) bytes")
+                                            .font(.caption2)
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                }
+                                .tag(file.topic)
+                            }
+                        }
+                    }
+
+                    Divider()
+
+                    VStack(spacing: 6) {
+                        TextField("New topic (e.g. projects)", text: $newTopicName)
+                            .textFieldStyle(.roundedBorder)
+                            .controlSize(.small)
+                        Button {
+                            createNewTopic()
+                        } label: {
+                            Label("New .md File", systemImage: "plus")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(newTopicName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 10)
+                }
+                .frame(minWidth: 190, maxWidth: 230)
+
+                // Right pane: quick bullet append + full Markdown editor
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        TextField("Quick note to append to \(activeFilename)…", text: $quickNoteText)
+                            .textFieldStyle(.roundedBorder)
+                            .onSubmit { appendQuickNote() }
+                        Button("Remember") { appendQuickNote() }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(quickNoteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+
+                    TextEditor(text: $editorText)
+                        .font(.system(.body, design: .monospaced))
+                        .padding(6)
+                        .background(Color(nsColor: .textBackgroundColor))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
+                        )
+
+                    HStack {
+                        Toggle("Auto-approve AI memory saves", isOn: $viewModel.autoApproveMemory)
+                            .toggleStyle(.checkbox)
+                            .font(.caption)
+
+                        Spacer()
+
+                        if !feedbackMessage.isEmpty {
+                            Text(feedbackMessage)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        if viewModel.memoryFiles.contains(where: { $0.topic == selectedTopic }) {
+                            Button(role: .destructive) {
+                                deleteSelectedFile()
+                            } label: {
+                                Image(systemName: "trash")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .help("Delete \(activeFilename)")
+                        }
+
+                        Button("Save .md") {
+                            saveEditorText()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                }
+                .padding(14)
+            }
+        }
+        .frame(width: 720, height: 480)
+        .onAppear {
+            viewModel.refreshMemoryFiles()
+            if let first = viewModel.memoryFiles.first {
+                selectedTopic = first.topic
+            } else {
+                selectedTopic = "memory"
+            }
+            loadSelectedTopic()
+        }
+        .onChange(of: selectedTopic) {
+            loadSelectedTopic()
+        }
+    }
+
+    private var activeFilename: String {
+        (try? viewModel.memoryStore.resolveFileURL(topic: selectedTopic).lastPathComponent) ?? "MEMORY.md"
+    }
+
+    private func loadSelectedTopic() {
+        feedbackMessage = ""
+        if let text = try? viewModel.memoryStore.read(topic: selectedTopic) {
+            editorText = text
+        } else {
+            let title = selectedTopic == "memory" ? "Local AI Memory" : selectedTopic.capitalized
+            editorText = "# \(title)\n\n"
+        }
+    }
+
+    private func appendQuickNote() {
+        let note = quickNoteText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !note.isEmpty else { return }
+        do {
+            try viewModel.addMemoryNote(topic: selectedTopic, entry: note)
+            quickNoteText = ""
+            loadSelectedTopic()
+            feedbackMessage = "Appended to \(activeFilename)"
+        } catch {
+            feedbackMessage = error.localizedDescription
+        }
+    }
+
+    private func saveEditorText() {
+        do {
+            try viewModel.saveMemoryFile(topic: selectedTopic, content: editorText)
+            feedbackMessage = "Saved \(activeFilename)"
+        } catch {
+            feedbackMessage = error.localizedDescription
+        }
+    }
+
+    private func createNewTopic() {
+        let raw = newTopicName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return }
+        do {
+            let url = try viewModel.memoryStore.resolveFileURL(topic: raw)
+            let topic = url.lastPathComponent == MemoryStore.defaultMainFileName
+                ? "memory"
+                : url.deletingPathExtension().lastPathComponent
+            let title = topic == "memory" ? "Local AI Memory" : topic.replacingOccurrences(of: "-", with: " ").capitalized
+            try viewModel.saveMemoryFile(topic: topic, content: "# \(title)\n\n")
+            newTopicName = ""
+            selectedTopic = topic
+            loadSelectedTopic()
+            feedbackMessage = "Created \(url.lastPathComponent)"
+        } catch {
+            feedbackMessage = error.localizedDescription
+        }
+    }
+
+    private func deleteSelectedFile() {
+        do {
+            let removedName = activeFilename
+            try viewModel.deleteMemoryFile(topic: selectedTopic)
+            selectedTopic = viewModel.memoryFiles.first?.topic ?? "memory"
+            loadSelectedTopic()
+            feedbackMessage = "Deleted \(removedName)"
+        } catch {
+            feedbackMessage = error.localizedDescription
+        }
     }
 }

@@ -4,13 +4,19 @@ import Foundation
 enum LocalTools {
     static let maxToolRounds = 10
     static let maxOutputChars = 8000
+    static let memoryToolNames: Set<String> = [
+        "save_memory", "read_memory", "list_memories", "forget_memory"
+    ]
 
     static let systemAddendum = """
 
-    You have access to local tools on this macOS computer (run_command, read_file, write_file, list_dir). \
-    Every tool call requires the user's approval before execution. \
-    Use tools only when needed to inspect files, create files, or run commands/scripts \
-    (for example, Python scripts, SVG/image generation scripts, or CLI apps). \
+    You have access to local tools on this macOS computer (run_command, read_file, write_file, list_dir, \
+    save_memory, read_memory, list_memories, forget_memory). \
+    Tool calls require the user's approval unless auto-approved. \
+    You also have persistent Markdown (.md) memory stored in ~/Documents/LocalAI/memory/ (default file MEMORY.md). \
+    When the user asks you to remember something, shares lasting personal preferences, project details, or asks to create a memory note, \
+    call save_memory with a concise entry (and an optional topic name to create/update <topic>.md). \
+    Use read_memory or list_memories to recall saved topic notes, and forget_memory to remove outdated facts. \
     Keep commands safe, concise, and focused on the user's request.
     """
 
@@ -98,6 +104,77 @@ enum LocalTools {
                     "required": []
                 ]
             ]
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "save_memory",
+                "description": "Save a persistent Markdown (.md) memory note in ~/Documents/LocalAI/memory/. Appends a dated bullet to MEMORY.md by default, or to <topic>.md when topic is given.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "entry": [
+                            "type": "string",
+                            "description": "Concise fact, preference, or note to remember."
+                        ],
+                        "topic": [
+                            "type": "string",
+                            "description": "Optional topic filename (e.g. 'projects', 'preferences'). Omit or use 'memory' for MEMORY.md."
+                        ]
+                    ],
+                    "required": ["entry"]
+                ]
+            ]
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "read_memory",
+                "description": "Read a persistent Markdown (.md) memory file (MEMORY.md by default, or <topic>.md).",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "topic": [
+                            "type": "string",
+                            "description": "Optional topic name (omit for MEMORY.md)."
+                        ]
+                    ],
+                    "required": []
+                ]
+            ]
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "list_memories",
+                "description": "List all saved Markdown (.md) memory files in ~/Documents/LocalAI/memory/.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [:],
+                    "required": []
+                ]
+            ]
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "forget_memory",
+                "description": "Remove memory lines matching a search phrase from MEMORY.md or <topic>.md.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "query": [
+                            "type": "string",
+                            "description": "Case-insensitive text matching the outdated memory line(s) to remove."
+                        ],
+                        "topic": [
+                            "type": "string",
+                            "description": "Optional topic name (omit for MEMORY.md)."
+                        ]
+                    ],
+                    "required": ["query"]
+                ]
+            ]
         ]
     ]
 
@@ -152,6 +229,20 @@ enum LocalTools {
         case "list_dir":
             let path = (args["path"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "."
             lines.append("  path: \(ANSI.style(ANSI.bold, path))")
+        case "save_memory":
+            let topic = (args["topic"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "MEMORY.md"
+            let entry = (args["entry"] as? String) ?? ""
+            lines.append("  file: \(ANSI.style(ANSI.bold, topic.hasSuffix(".md") ? topic : (topic == "memory" ? "MEMORY.md" : "\(topic).md")))")
+            lines.append("  note: \(ANSI.style(ANSI.dim, String(entry.prefix(160))))")
+        case "read_memory":
+            let topic = (args["topic"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "MEMORY.md"
+            lines.append("  file: \(ANSI.style(ANSI.bold, topic))")
+        case "list_memories":
+            lines.append("  dir: \(ANSI.style(ANSI.bold, MemoryStore.shared.directory.path))")
+        case "forget_memory":
+            let topic = (args["topic"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "MEMORY.md"
+            let query = (args["query"] as? String) ?? ""
+            lines.append("  file: \(ANSI.style(ANSI.bold, topic))  remove matching: \"\(query)\"")
         default:
             lines.append("  args: \(jsonString(args))")
         }
@@ -194,6 +285,14 @@ enum LocalTools {
     }
 
     static func execute(name: String, args: [String: Any]) -> (result: String, summary: String) {
+        execute(name: name, args: args, memoryStore: .shared)
+    }
+
+    static func execute(
+        name: String,
+        args: [String: Any],
+        memoryStore: MemoryStore
+    ) -> (result: String, summary: String) {
         switch name {
         case "run_command":
             return runCommand(args: args)
@@ -203,6 +302,14 @@ enum LocalTools {
             return writeFile(args: args)
         case "list_dir":
             return listDir(args: args)
+        case "save_memory":
+            return saveMemory(args: args, store: memoryStore)
+        case "read_memory":
+            return readMemory(args: args, store: memoryStore)
+        case "list_memories":
+            return listMemories(store: memoryStore)
+        case "forget_memory":
+            return forgetMemory(args: args, store: memoryStore)
         default:
             return (jsonString(["error": "Unknown tool: \(name)"]), "unknown tool: \(name)")
         }
@@ -336,6 +443,72 @@ enum LocalTools {
                 "entries": entries
             ]
             return (jsonString(payload), "\(entries.count) entries in \(url.path)")
+        } catch {
+            return (jsonString(["error": error.localizedDescription]), "error: \(error.localizedDescription)")
+        }
+    }
+
+    private static func saveMemory(args: [String: Any], store: MemoryStore) -> (String, String) {
+        let entry = (args["entry"] as? String) ?? ""
+        let topic = args["topic"] as? String
+        do {
+            let url = try store.appendEntry(topic: topic, entry: entry)
+            let payload: [String: Any] = [
+                "ok": true,
+                "file": url.lastPathComponent,
+                "path": url.path
+            ]
+            return (jsonString(payload), "saved to \(url.lastPathComponent)")
+        } catch {
+            return (jsonString(["error": error.localizedDescription]), "error: \(error.localizedDescription)")
+        }
+    }
+
+    private static func readMemory(args: [String: Any], store: MemoryStore) -> (String, String) {
+        let topic = args["topic"] as? String
+        do {
+            let url = try store.resolveFileURL(topic: topic)
+            let content = try store.read(topic: topic)
+            let payload: [String: Any] = [
+                "file": url.lastPathComponent,
+                "path": url.path,
+                "content": truncate(content)
+            ]
+            return (jsonString(payload), "read \(url.lastPathComponent) (\(content.utf8.count) bytes)")
+        } catch {
+            return (jsonString(["error": error.localizedDescription]), "error: \(error.localizedDescription)")
+        }
+    }
+
+    private static func listMemories(store: MemoryStore) -> (String, String) {
+        let files = store.listFiles()
+        let entries: [[String: Any]] = files.map { f in
+            [
+                "file": f.name,
+                "topic": f.topic,
+                "path": f.url.path,
+                "bytes": f.bytes
+            ]
+        }
+        let payload: [String: Any] = [
+            "directory": store.directory.path,
+            "files": entries
+        ]
+        return (jsonString(payload), "\(entries.count) memory file(s)")
+    }
+
+    private static func forgetMemory(args: [String: Any], store: MemoryStore) -> (String, String) {
+        let query = (args["query"] as? String) ?? ""
+        let topic = args["topic"] as? String
+        do {
+            let url = try store.resolveFileURL(topic: topic)
+            let removed = try store.forget(topic: topic, matching: query)
+            let payload: [String: Any] = [
+                "ok": true,
+                "file": url.lastPathComponent,
+                "removed_lines": removed
+            ]
+            return (jsonString(payload), "removed \(removed) line(s) from \(url.lastPathComponent)")
         } catch {
             return (jsonString(["error": error.localizedDescription]), "error: \(error.localizedDescription)")
         }
