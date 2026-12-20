@@ -368,8 +368,10 @@ struct ContentView: View {
                         .padding(.top, 80)
                     } else {
                         ForEach(viewModel.messages) { msg in
+                            let isStreamingThis = viewModel.isGenerating && msg.id == viewModel.messages.last?.id
                             MessageBubble(
                                 item: msg,
+                                isStreaming: isStreamingThis,
                                 onSpeak: { text in
                                     voice.speakText(text)
                                 },
@@ -571,6 +573,7 @@ struct ContentView: View {
 
 private struct MessageBubble: View {
     let item: ChatMessageItem
+    var isStreaming: Bool = false
     var onSpeak: ((String) -> Void)? = nil
     var onOpenSubchat: (() -> Void)? = nil
     @State private var showThinking = false
@@ -632,8 +635,14 @@ private struct MessageBubble: View {
                         }
 
                         if item.content.isEmpty && item.thinking.isEmpty {
-                            ProgressView()
-                                .controlSize(.small)
+                            if isStreaming {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Text("(empty response)")
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
+                            }
                         } else if !item.content.isEmpty {
                             Text(item.content)
                                 .textSelection(.enabled)
@@ -3582,8 +3591,10 @@ private struct SubConversationSheet: View {
                             .padding(.top, 56)
                         } else {
                             ForEach(viewModel.activeSubchatMessages) { subMsg in
+                                let isStreamingSub = viewModel.isSubchatGenerating && subMsg.id == viewModel.activeSubchatMessages.last?.id
                                 MessageBubble(
                                     item: subMsg,
+                                    isStreaming: isStreamingSub,
                                     onSpeak: { text in voice.speakText(text) }
                                 )
                                 .id(subMsg.id)
