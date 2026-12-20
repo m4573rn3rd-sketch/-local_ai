@@ -628,10 +628,20 @@ final class MemoryStoreTests: XCTestCase {
         let status = await MCPClient.inspectServer(clientCfg)
         XCTAssertTrue(status.isOnline)
         XCTAssertTrue(status.serverInfo.contains("local-ai-mcp"))
-        XCTAssertEqual(status.discoveredTools.count, 4)
+        XCTAssertEqual(status.discoveredTools.count, 5)
+        XCTAssertTrue(status.discoveredTools.contains(where: { $0.name == "generate_image" }))
+        XCTAssertEqual(ImageGenerationBackend.fromAgentHint("mcp"), .mcpServer)
 
         let out = try await MCPClient.callTool(server: clientCfg, name: "memory_read", arguments: [:])
         XCTAssertTrue(out.contains("Built-in Swift MCP works"))
+
+        // Verify /v1/images/generations validates empty prompts cleanly
+        var badReq = URLRequest(url: URL(string: "http://127.0.0.1:\(server.boundPort)/v1/images/generations")!)
+        badReq.httpMethod = "POST"
+        badReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        badReq.httpBody = Data("{\"prompt\":\"   \"}".utf8)
+        let (_, badResp) = try await URLSession.shared.data(for: badReq)
+        XCTAssertEqual((badResp as? HTTPURLResponse)?.statusCode, 400)
     }
 
     func testCrossModelContextBuilderPreservesAttachmentsAndToolsWithAlternatingRoles() throws {

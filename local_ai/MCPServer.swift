@@ -16,6 +16,15 @@ struct BuiltInMCPServerConfig: Equatable {
     var apiKey: String = ""
     var serverName: String = "local-ai-mcp"
     var upstreamBaseURL: URL? = nil
+    var imageModelPath: URL? = nil
+    var imageModelsDir: URL? = nil
+}
+
+/// Serializes on-host image diffusion runs so concurrent requests don't exhaust memory.
+private actor MCPImageGenerationGate {
+    func run<T: Sendable>(_ work: @Sendable () async throws -> T) async throws -> T {
+        try await work()
+    }
 }
 
 /// 100% Swift cross-platform (macOS + Linux) Streamable-HTTP MCP (JSON-RPC 2.0) + OpenAI-compatible SSE server.
@@ -30,6 +39,7 @@ final class BuiltInMCPServer: @unchecked Sendable {
     private var running = false
     private let acceptQueue = DispatchQueue(label: "com.local.ai.mcp.accept", qos: .userInitiated)
     private let clientQueue = DispatchQueue(label: "com.local.ai.mcp.client", qos: .userInitiated, attributes: .concurrent)
+    private let imageGenGate = MCPImageGenerationGate()
 
     var isRunning: Bool {
         stateLock.lock()
@@ -275,7 +285,11 @@ final class BuiltInMCPServer: @unchecked Sendable {
                 let flags: Int32 = Int32(MSG_NOSIGNAL)
                 #endif
                 let n = send(fd, base.advanced(by: sent), rawBuf.count - sent, flags)
-                if n <= 0 { return false }
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    return false
+                }
+                if n == 0 { return false }
                 sent += n
             }
             return true
@@ -365,11 +379,17 @@ final class BuiltInMCPServer: @unchecked Sendable {
 
         if req.method == "GET" && (req.path == "/health" || req.path == "/") {
             let models = await availableModelNames()
+            let imgModels = availableImageModelURLs()
+            let imgReady = (findSDCLIBinary() != nil) && !imgModels.isEmpty
             sendJSON(fd: fd, object: [
                 "status": "ok",
                 "server": config.serverName,
                 "version": AppMetadata.version,
-                "models": models
+                "models": models,
+                "image_generation": [
+                    "available": imgReady,
+                    "models": imgModels.map(\.lastPathComponent)
+                ]
             ])
             return
         }
@@ -394,6 +414,9 @@ final class BuiltInMCPServer: @unchecked Sendable {
 
         case ("POST", "/v1/chat/completions"):
             await handleChatCompletions(fd: fd, body: req.body)
+
+        case ("POST", "/v1/images/generations"):
+            await handleImageGenerations(fd: fd, body: req.body)
 
         default:
             sendJSON(fd: fd, status: 404, statusText: "Not Found", object: [
@@ -446,6 +469,40 @@ final class BuiltInMCPServer: @unchecked Sendable {
                     ],
                     "required": []
                 ]
+            ],
+            [
+                "name": "generate_image",
+                "description": "Generate an AI image on the MCP host using local Stable Diffusion (sd-cli) and return it as base64 PNG.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "prompt": [
+                            "type": "string",
+                            "description": "Detailed visual description of the image to generate."
+                        ],
+                        "negative_prompt": [
+                            "type": "string",
+                            "description": "Optional things to avoid (e.g. blurry, watermark)."
+                        ],
+                        "width": [
+                            "type": "integer",
+                            "description": "Optional image width in pixels (multiple of 64, 128-768)."
+                        ],
+                        "height": [
+                            "type": "integer",
+                            "description": "Optional image height in pixels (multiple of 64, 128-768)."
+                        ],
+                        "steps": [
+                            "type": "integer",
+                            "description": "Optional diffusion sampling steps (4-30)."
+                        ],
+                        "model": [
+                            "type": "string",
+                            "description": "Optional image model filename on the MCP host."
+                        ]
+                    ],
+                    "required": ["prompt"]
+                ]
             ]
         ]
     }
@@ -467,6 +524,8 @@ final class BuiltInMCPServer: @unchecked Sendable {
         switch method {
         case "initialize":
             let models = await availableModelNames()
+            let imgModels = availableImageModelURLs()
+            let imgReady = (findSDCLIBinary() != nil) && !imgModels.isEmpty
             sendJSON(fd: fd, object: [
                 "jsonrpc": "2.0",
                 "id": idVal,
@@ -474,13 +533,15 @@ final class BuiltInMCPServer: @unchecked Sendable {
                     "protocolVersion": "2024-11-05",
                     "capabilities": [
                         "tools": [:],
-                        "sampling": [:]
+                        "sampling": [:],
+                        "image_generation": ["available": imgReady]
                     ],
                     "serverInfo": [
                         "name": config.serverName,
                         "version": AppMetadata.version
                     ],
-                    "models": models
+                    "models": models,
+                    "imageModels": imgModels.map(\.lastPathComponent)
                 ]
             ])
 
@@ -501,6 +562,63 @@ final class BuiltInMCPServer: @unchecked Sendable {
         case "tools/call":
             let toolName = (params["name"] as? String) ?? ""
             let args = (params["arguments"] as? [String: Any]) ?? [:]
+            if toolName == "generate_image" {
+                let prompt = ((args["prompt"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !prompt.isEmpty else {
+                    sendJSON(fd: fd, object: [
+                        "jsonrpc": "2.0",
+                        "id": idVal,
+                        "error": ["code": -32602, "message": "Missing required 'prompt' argument."]
+                    ])
+                    return
+                }
+                let neg = (args["negative_prompt"] as? String) ?? ""
+                let w = args["width"] as? Int
+                let h = args["height"] as? Int
+                let steps = args["steps"] as? Int
+                let cfgScale = args["cfg_scale"] as? Double
+                let reqModel = args["model"] as? String
+                do {
+                    let result = try await generateImageOnHost(
+                        prompt: prompt,
+                        negativePrompt: neg,
+                        width: w,
+                        height: h,
+                        steps: steps,
+                        cfgScale: cfgScale,
+                        requestedModel: reqModel
+                    )
+                    sendJSON(fd: fd, object: [
+                        "jsonrpc": "2.0",
+                        "id": idVal,
+                        "result": [
+                            "content": [
+                                [
+                                    "type": "image",
+                                    "data": result.pngData.base64EncodedString(),
+                                    "mimeType": "image/png"
+                                ],
+                                [
+                                    "type": "text",
+                                    "text": "Generated \(result.width)x\(result.height) image using \(result.modelName)."
+                                ]
+                            ],
+                            "meta": [
+                                "model": result.modelName,
+                                "width": result.width,
+                                "height": result.height
+                            ]
+                        ]
+                    ])
+                } catch {
+                    sendJSON(fd: fd, object: [
+                        "jsonrpc": "2.0",
+                        "id": idVal,
+                        "error": ["code": -32000, "message": error.localizedDescription]
+                    ])
+                }
+                return
+            }
             let output = executeBuiltInMCPTool(name: toolName, args: args)
             sendJSON(fd: fd, object: [
                 "jsonrpc": "2.0",
@@ -885,6 +1003,240 @@ final class BuiltInMCPServer: @unchecked Sendable {
         sendJSON(fd: fd, status: 503, statusText: "Service Unavailable", object: [
             "error": ["message": "No local GGUF model is loaded in the MCP server. Load a local model or pass --model / --mcp-upstream."]
         ])
+    }
+
+    // MARK: - OpenAI-Compatible /v1/images/generations & Host Diffusion
+
+    func findSDCLIBinary() -> URL? {
+        let fm = FileManager.default
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        var candidates = [
+            "/usr/local/bin/sd-cli",
+            "\(home)/.local/bin/sd-cli",
+            "/opt/homebrew/bin/sd-cli",
+            "/usr/bin/sd-cli",
+            "/usr/local/bin/sd",
+            "\(home)/.local/bin/sd"
+        ]
+        if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
+            for dir in pathEnv.split(separator: ":") {
+                candidates.append("\(dir)/sd-cli")
+            }
+        }
+        for c in candidates where fm.isExecutableFile(atPath: c) {
+            return URL(fileURLWithPath: c)
+        }
+        return nil
+    }
+
+    func availableImageModelURLs() -> [URL] {
+        let fm = FileManager.default
+        var results: [URL] = []
+        var seen: Set<String> = []
+        let exts: Set<String> = ["gguf", "safetensors", "ckpt"]
+
+        func appendIfValid(_ url: URL) {
+            let std = url.standardizedFileURL
+            guard fm.fileExists(atPath: std.path),
+                  exts.contains(std.pathExtension.lowercased()),
+                  !seen.contains(std.path) else { return }
+            seen.insert(std.path)
+            results.append(std)
+        }
+
+        if let explicit = config.imageModelPath {
+            appendIfValid(explicit)
+        }
+
+        var searchDirs: [URL] = []
+        if let customDir = config.imageModelsDir {
+            searchDirs.append(customDir)
+        }
+        searchDirs.append(expandPath("~/models/image_models"))
+        searchDirs.append(expandPath("~/Downloads/source/image_models"))
+        searchDirs.append(URL(fileURLWithPath: "/usr/local/share/local-ai/image_models"))
+
+        for dir in searchDirs {
+            guard let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else {
+                continue
+            }
+            for item in items.sorted(by: { $0.lastPathComponent.lowercased() < $1.lastPathComponent.lowercased() }) {
+                appendIfValid(item)
+            }
+        }
+        return results
+    }
+
+    private func resolveImageModelURL(requested: String?) -> URL? {
+        let models = availableImageModelURLs()
+        guard !models.isEmpty else { return nil }
+        if let req = requested?.trimmingCharacters(in: .whitespacesAndNewlines), !req.isEmpty, req.lowercased() != "default" {
+            let lower = req.lowercased()
+            if let exact = models.first(where: { $0.lastPathComponent.lowercased() == lower }) {
+                return exact
+            }
+            if let partial = models.first(where: { $0.lastPathComponent.lowercased().contains(lower) }) {
+                return partial
+            }
+        }
+        return models.first
+    }
+
+    private static func clampDiffusionDim(_ raw: Int) -> Int {
+        let clamped = max(128, min(768, raw))
+        return max(128, (clamped / 64) * 64)
+    }
+
+    private static func parseSizeString(_ size: String?) -> (width: Int, height: Int)? {
+        guard let raw = size?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              raw.contains("x") else { return nil }
+        let parts = raw.split(separator: "x")
+        guard parts.count == 2, let w = Int(parts[0]), let h = Int(parts[1]) else { return nil }
+        return (clampDiffusionDim(w), clampDiffusionDim(h))
+    }
+
+    private func generateImageOnHost(
+        prompt: String,
+        negativePrompt: String,
+        width: Int?,
+        height: Int?,
+        steps: Int?,
+        cfgScale: Double?,
+        requestedModel: String?
+    ) async throws -> (pngData: Data, modelName: String, width: Int, height: Int) {
+        guard let sdCLI = findSDCLIBinary() else {
+            throw NSError(
+                domain: "BuiltInMCPServer",
+                code: 501,
+                userInfo: [NSLocalizedDescriptionKey: "Image generation is not configured on this MCP server (sd-cli not found in /usr/local/bin or ~/.local/bin)."]
+            )
+        }
+        guard let modelURL = resolveImageModelURL(requested: requestedModel) else {
+            throw NSError(
+                domain: "BuiltInMCPServer",
+                code: 404,
+                userInfo: [NSLocalizedDescriptionKey: "No image diffusion model (.gguf/.safetensors) found on this MCP server (expected in ~/models/image_models or --image-model)."]
+            )
+        }
+
+        #if os(macOS)
+        let defaultDim = 512
+        let defaultStandardSteps = 16
+        #else
+        let defaultDim = 384
+        let defaultStandardSteps = 8
+        #endif
+
+        let isTurbo = modelURL.lastPathComponent.lowercased().contains("turbo")
+        let finalW = Self.clampDiffusionDim(width ?? defaultDim)
+        let finalH = Self.clampDiffusionDim(height ?? defaultDim)
+        let finalSteps = max(1, min(30, steps ?? (isTurbo ? 4 : defaultStandardSteps)))
+        let finalCFG = cfgScale ?? (isTurbo ? 1.0 : 7.0)
+        let cleanNeg = negativePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return try await imageGenGate.run {
+            let tmpURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("mcp-img-\(UUID().uuidString).png")
+            defer { try? FileManager.default.removeItem(at: tmpURL) }
+
+            var args = [
+                "-m", modelURL.path,
+                "-p", prompt,
+                "-W", String(finalW),
+                "-H", String(finalH),
+                "--steps", String(finalSteps),
+                "--cfg-scale", String(format: "%.1f", finalCFG),
+                "--vae-tiling",
+                "-o", tmpURL.path
+            ]
+            #if !os(macOS)
+            args.append(contentsOf: ["-t", String(max(1, ProcessInfo.processInfo.processorCount))])
+            #endif
+            if !cleanNeg.isEmpty {
+                args.append(contentsOf: ["-n", cleanNeg])
+            }
+
+            let (status, combinedLog) = try await Task.detached(priority: .userInitiated) { () -> (Int32, String) in
+                let proc = Process()
+                proc.executableURL = sdCLI
+                proc.arguments = args
+                let outPipe = Pipe()
+                let errPipe = Pipe()
+                proc.standardOutput = outPipe
+                proc.standardError = errPipe
+                try proc.run()
+                proc.waitUntilExit()
+                let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                let text = (String(data: errData, encoding: .utf8) ?? "") + "\n" + (String(data: outData, encoding: .utf8) ?? "")
+                return (proc.terminationStatus, text.trimmingCharacters(in: .whitespacesAndNewlines))
+            }.value
+
+            guard status == 0, FileManager.default.fileExists(atPath: tmpURL.path) else {
+                let tail = String(combinedLog.suffix(400))
+                throw NSError(
+                    domain: "BuiltInMCPServer",
+                    code: Int(status),
+                    userInfo: [NSLocalizedDescriptionKey: "MCP image generation failed (exit \(status)): \(tail)"]
+                )
+            }
+            let pngData = try Data(contentsOf: tmpURL)
+            return (pngData, modelURL.lastPathComponent, finalW, finalH)
+        }
+    }
+
+    private func handleImageGenerations(fd: Int32, body: Data) async {
+        guard let payload = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
+              let rawPrompt = payload["prompt"] as? String else {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: [
+                "error": ["message": "Invalid JSON body or missing 'prompt' string."]
+            ])
+            return
+        }
+        let prompt = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prompt.isEmpty else {
+            sendJSON(fd: fd, status: 400, statusText: "Bad Request", object: [
+                "error": ["message": "Image prompt cannot be empty."]
+            ])
+            return
+        }
+
+        let neg = (payload["negative_prompt"] as? String) ?? ""
+        let reqModel = payload["model"] as? String
+        let parsedSize = Self.parseSizeString(payload["size"] as? String)
+        let width = (payload["width"] as? Int) ?? parsedSize?.width
+        let height = (payload["height"] as? Int) ?? parsedSize?.height
+        let steps = payload["steps"] as? Int
+        let cfgScale = payload["cfg_scale"] as? Double
+
+        do {
+            let result = try await generateImageOnHost(
+                prompt: prompt,
+                negativePrompt: neg,
+                width: width,
+                height: height,
+                steps: steps,
+                cfgScale: cfgScale,
+                requestedModel: reqModel
+            )
+            sendJSON(fd: fd, object: [
+                "created": Int(Date().timeIntervalSince1970),
+                "model": result.modelName,
+                "width": result.width,
+                "height": result.height,
+                "data": [[
+                    "b64_json": result.pngData.base64EncodedString(),
+                    "revised_prompt": prompt
+                ]]
+            ])
+        } catch {
+            let nsErr = error as NSError
+            let status = (nsErr.code == 404 || nsErr.code == 501) ? nsErr.code : 500
+            let statusText = status == 404 ? "Not Found" : (status == 501 ? "Not Implemented" : "Internal Server Error")
+            sendJSON(fd: fd, status: status, statusText: statusText, object: [
+                "error": ["message": error.localizedDescription]
+            ])
+        }
     }
 
     // MARK: - Optional Upstream Helpers

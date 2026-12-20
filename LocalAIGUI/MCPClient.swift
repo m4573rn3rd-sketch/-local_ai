@@ -21,6 +21,8 @@ struct MCPServerStatus: Equatable {
     var serverInfo: String = ""
     var discoveredModels: [String] = []
     var discoveredTools: [MCPToolDescriptor] = []
+    var supportsImageGeneration: Bool = false
+    var discoveredImageModels: [String] = []
     var errorMessage: String? = nil
     var checkedAt: Date = Date()
 }
@@ -205,6 +207,8 @@ enum MCPClient {
         var serverInfo = server.name
         var discoveredModels: [String] = []
         var discoveredTools: [MCPToolDescriptor] = []
+        var supportsImageGeneration = false
+        var discoveredImageModels: [String] = []
 
         do {
             // 1. Standard MCP JSON-RPC 2.0 `initialize` handshake
@@ -227,6 +231,14 @@ enum MCPClient {
                 discoveredModels.append(contentsOf: models)
             } else if let m = initResult["model"] as? String, !m.isEmpty {
                 discoveredModels.append(m)
+            }
+            if let imgModels = initResult["imageModels"] as? [String] {
+                discoveredImageModels.append(contentsOf: imgModels)
+            }
+            if let caps = initResult["capabilities"] as? [String: Any],
+               let imgCap = caps["image_generation"] as? [String: Any],
+               let avail = imgCap["available"] as? Bool {
+                supportsImageGeneration = avail
             }
 
             // 2. Standard MCP `tools/list`
@@ -268,11 +280,17 @@ enum MCPClient {
                 }
             }
 
+            if !supportsImageGeneration && discoveredTools.contains(where: { $0.name == "generate_image" }) && !discoveredImageModels.isEmpty {
+                supportsImageGeneration = true
+            }
+
             return MCPServerStatus(
                 isOnline: true,
                 serverInfo: serverInfo,
                 discoveredModels: discoveredModels,
                 discoveredTools: discoveredTools,
+                supportsImageGeneration: supportsImageGeneration,
+                discoveredImageModels: discoveredImageModels,
                 errorMessage: nil,
                 checkedAt: Date()
             )
@@ -568,10 +586,117 @@ enum MCPClient {
         return (text, "", [], timings, false)
     }
 
-    private static func sendJSONRPC(url: URL, apiKey: String, payload: [String: Any]) async throws -> [String: Any] {
+    /// Generates an image remotely on an MCP Server via `/v1/images/generations` (with JSON-RPC `tools/call` `generate_image` fallback).
+    static func generateImage(
+        server: MCPServerConfig,
+        prompt: String,
+        negativePrompt: String = "",
+        width: Int? = nil,
+        height: Int? = nil,
+        steps: Int? = nil,
+        model: String? = nil
+    ) async throws -> (imageData: Data, modelName: String, width: Int, height: Int) {
+        guard let endpoints = normalizeEndpoints(from: server.url) else {
+            throw NSError(domain: "MCPClient", code: 400, userInfo: [NSLocalizedDescriptionKey: "Invalid MCP server URL: \(server.url)"])
+        }
+
+        let genURL = endpoints.baseURL.appendingPathComponent("v1/images/generations")
+        var req = URLRequest(url: genURL)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 300
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if !server.apiKey.isEmpty {
+            req.setValue("Bearer \(server.apiKey)", forHTTPHeaderField: "Authorization")
+        }
+
+        var body: [String: Any] = [
+            "prompt": prompt,
+            "response_format": "b64_json"
+        ]
+        let cleanNeg = negativePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanNeg.isEmpty { body["negative_prompt"] = cleanNeg }
+        if let width { body["width"] = width }
+        if let height { body["height"] = height }
+        if let width, let height { body["size"] = "\(width)x\(height)" }
+        if let steps { body["steps"] = steps }
+        if let model, !model.isEmpty { body["model"] = model }
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: req)
+        } catch {
+            throw friendlyNetworkError(error, url: genURL)
+        }
+
+        if let http = response as? HTTPURLResponse, http.statusCode == 404 || http.statusCode == 405 {
+            // Fallback to standard MCP JSON-RPC `tools/call` with `generate_image`
+            var args: [String: Any] = ["prompt": prompt]
+            if !cleanNeg.isEmpty { args["negative_prompt"] = cleanNeg }
+            if let width { args["width"] = width }
+            if let height { args["height"] = height }
+            if let steps { args["steps"] = steps }
+            if let model, !model.isEmpty { args["model"] = model }
+
+            let rpcPayload = buildJSONRPCRequest(
+                id: Int.random(in: 100...999_999),
+                method: "tools/call",
+                params: ["name": "generate_image", "arguments": args]
+            )
+            let rpcRes = try await sendJSONRPC(url: endpoints.mcpURL, apiKey: server.apiKey, payload: rpcPayload, timeout: 300)
+            if let blocks = rpcRes["content"] as? [[String: Any]],
+               let imgBlock = blocks.first(where: { ($0["type"] as? String) == "image" }),
+               let b64 = imgBlock["data"] as? String,
+               let decoded = Data(base64Encoded: b64) {
+                let meta = rpcRes["meta"] as? [String: Any]
+                let usedModel = (meta?["model"] as? String) ?? (model ?? server.name)
+                let w = (meta?["width"] as? Int) ?? (width ?? 384)
+                let h = (meta?["height"] as? Int) ?? (height ?? 384)
+                return (decoded, usedModel, w, h)
+            }
+            throw NSError(
+                domain: "MCPClient",
+                code: 501,
+                userInfo: [NSLocalizedDescriptionKey: "MCP Server (\(server.name)) does not support remote image generation."]
+            )
+        }
+
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            var detail = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "HTTP \(http.statusCode)"
+            if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let err = json["error"] as? [String: Any],
+               let msg = err["message"] as? String {
+                detail = msg
+            }
+            throw NSError(
+                domain: "MCPClient",
+                code: http.statusCode,
+                userInfo: [NSLocalizedDescriptionKey: "MCP Server (\(server.name)) image error (HTTP \(http.statusCode)): \(detail)"]
+            )
+        }
+
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = json["data"] as? [[String: Any]],
+              let b64 = list.first?["b64_json"] as? String,
+              let decoded = Data(base64Encoded: b64) else {
+            throw NSError(
+                domain: "MCPClient",
+                code: 502,
+                userInfo: [NSLocalizedDescriptionKey: "MCP Server (\(server.name)) returned an invalid image payload."]
+            )
+        }
+
+        let usedModel = (json["model"] as? String) ?? (model ?? server.name)
+        let w = (json["width"] as? Int) ?? (width ?? 384)
+        let h = (json["height"] as? Int) ?? (height ?? 384)
+        return (decoded, usedModel, w, h)
+    }
+
+    private static func sendJSONRPC(url: URL, apiKey: String, payload: [String: Any], timeout: TimeInterval = 30) async throws -> [String: Any] {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
-        req.timeoutInterval = 30
+        req.timeoutInterval = timeout
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
         if !apiKey.isEmpty {

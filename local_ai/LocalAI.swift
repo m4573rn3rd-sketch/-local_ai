@@ -477,7 +477,9 @@ struct LocalAI {
             port: options.mcpPort,
             apiKey: options.mcpAPIKey,
             serverName: "local-ai-mcp",
-            upstreamBaseURL: options.mcpUpstreamURL
+            upstreamBaseURL: options.mcpUpstreamURL,
+            imageModelPath: options.imageModelPath,
+            imageModelsDir: options.imageModelsDir
         )
         let capturedEngine = loadedEngine
         let capturedName = loadedModelName
@@ -508,9 +510,14 @@ struct LocalAI {
         let modelDesc = !loadedModelName.isEmpty
             ? "in-process \(loadedModelName) (\(accelLabel))"
             : "upstream \(options.mcpUpstreamURL?.absoluteString ?? "none")"
+        let imgModels = server.availableImageModelURLs().map(\.lastPathComponent)
+        let imgDesc = (server.findSDCLIBinary() != nil && !imgModels.isEmpty)
+            ? imgModels.joined(separator: ", ")
+            : "disabled (install sd-cli + model in ~/models/image_models)"
         TerminalIO.writeOut("Local AI MCP Server v\(AppMetadata.version) listening on http://\(cfg.host):\(server.boundPort)/mcp\n")
         TerminalIO.writeOut("  Model backend: \(modelDesc)\n")
-        TerminalIO.writeOut("  Endpoints:     /mcp  |  /v1/models  |  /v1/chat/completions  |  /health\n")
+        TerminalIO.writeOut("  Image backend: \(imgDesc)\n")
+        TerminalIO.writeOut("  Endpoints:     /mcp  |  /v1/models  |  /v1/chat/completions  |  /v1/images/generations  |  /health\n")
         TerminalIO.writeOut("  Auth:          \(cfg.apiKey.isEmpty ? "none (LAN/local)" : "Bearer token enabled")\n")
         TerminalIO.writeOut("Press Control+C to stop.\n")
 

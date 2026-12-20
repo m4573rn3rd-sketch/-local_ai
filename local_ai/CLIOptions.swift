@@ -36,6 +36,8 @@ struct CLIOptions: Equatable {
     var mcpPort: UInt16 = 8090
     var mcpAPIKey: String = ""
     var mcpUpstreamURL: URL? = nil
+    var imageModelPath: URL? = nil
+    var imageModelsDir: URL? = nil
 
     static let defaultModelName = "Qwen3.5-4B-Q4_K_M.gguf"
 
@@ -121,6 +123,10 @@ struct CLIOptions: Equatable {
                     throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid --mcp-upstream URL: \(raw)"])
                 }
                 opts.mcpUpstreamURL = parsed
+            case "--image-model":
+                opts.imageModelPath = expandPath(try requireValue(arg))
+            case "--image-models-dir":
+                opts.imageModelsDir = expandPath(try requireValue(arg))
             case "--":
                 opts.promptParts.append(contentsOf: args[(i + 1)...])
                 return opts
@@ -160,6 +166,8 @@ struct CLIOptions: Equatable {
           --mcp-port <port>         MCP server port (default: 8090)
           --mcp-api-key <key>       Optional Bearer token for MCP server auth
           --mcp-upstream <url>      Optional upstream OpenAI/Ollama base URL
+          --image-model <path>      Optional diffusion model (.gguf/.safetensors) for MCP image generation
+          --image-models-dir <dir>  Optional directory containing image diffusion models
           -v, --verbose             Show raw llama-server logs
           -V, --version             Show version and developer info
           -h, --help                Show this help
