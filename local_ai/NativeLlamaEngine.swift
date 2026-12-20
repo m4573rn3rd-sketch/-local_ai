@@ -201,6 +201,8 @@ actor NativeLlamaActor {
         temperature: Double,
         maxTokens: Int,
         enableThinking: Bool,
+        topP: Double = 0.95,
+        topK: Int = 40,
         callbacks: StreamCallbacks
     ) throws -> (content: String, thinking: String, toolCalls: [ToolCallItem], timings: [String: Any], interrupted: Bool) {
         resourceLock.lock()
@@ -292,8 +294,8 @@ actor NativeLlamaActor {
         if temperature <= 0.001 {
             llama_sampler_chain_add(sampler, llama_sampler_init_greedy())
         } else {
-            llama_sampler_chain_add(sampler, llama_sampler_init_top_k(40))
-            llama_sampler_chain_add(sampler, llama_sampler_init_top_p(0.95, 1))
+            llama_sampler_chain_add(sampler, llama_sampler_init_top_k(Int32(max(1, topK))))
+            llama_sampler_chain_add(sampler, llama_sampler_init_top_p(Float(min(1.0, max(0.05, topP))), 1))
             llama_sampler_chain_add(sampler, llama_sampler_init_min_p(0.05, 1))
             llama_sampler_chain_add(sampler, llama_sampler_init_temp(Float(temperature)))
             llama_sampler_chain_add(sampler, llama_sampler_init_dist(UInt32.random(in: 0..<UInt32.max)))

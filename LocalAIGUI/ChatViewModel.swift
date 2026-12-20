@@ -57,6 +57,7 @@ struct ChatMessageItem: Identifiable {
     var thinking: String = ""
     var stats: String = ""
     var toolName: String?
+    var attachmentLabels: [String] = []
 }
 
 struct PendingToolApproval: Identifiable {
@@ -70,6 +71,7 @@ struct PendingToolApproval: Identifiable {
 final class ChatViewModel: ObservableObject {
     @Published var messages: [ChatMessageItem] = []
     @Published var inputText: String = ""
+    @Published var pendingAttachments: [ChatAttachment] = []
     @Published var availableModels: [URL] = []
     @Published var selectedModelURL: URL?
     @Published var activeSelection: ModelSelection?
@@ -113,6 +115,7 @@ final class ChatViewModel: ObservableObject {
     }
     @Published var sidebarSearchText: String = ""
     @Published var showSidebar: Bool = true
+    @Published var showInspector: Bool = true
     @Published var showNewFolderSheet: Bool = false
     @Published private(set) var currentSessionID = UUID()
     @Published var showMemorySheet: Bool = false
@@ -120,7 +123,21 @@ final class ChatViewModel: ObservableObject {
     @Published var showHistorySheet: Bool = false
     @Published var showHelpSheet: Bool = false
     @Published var temperature: Double = 0.7
+    @Published var topP: Double = 0.95
+    @Published var topK: Int = 40
+    @Published var maxOutputTokens: Int = 2048
+    @Published var localContextSizeOverride: Int = 0   // 0 = Auto (2048 for >3.6 GB on 8 GB Mac, else 4096)
+    @Published private(set) var loadedContextSize: Int = 4096
+    @Published private(set) var loadedModelDesc: String = ""
+    @Published var customSystemPrompt: String = ChatViewModel.defaultSystemPrompt
     @Published var pendingApproval: PendingToolApproval?
+
+    static let defaultSystemPrompt = "You are a helpful, concise, and accurate local AI assistant."
+
+    private var baseSystemPrompt: String {
+        let trimmed = customSystemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? Self.defaultSystemPrompt : trimmed
+    }
 
     let memoryStore: MemoryStore
     let historyStore: ChatHistoryStore
@@ -134,7 +151,6 @@ final class ChatViewModel: ObservableObject {
         }
         return mgr
     }()
-    private let baseSystemPrompt = "You are a helpful, concise, and accurate local AI assistant."
     private var engine: NativeLlamaActor?
     private var apiMessages: [[String: Any]] = []
     private var approvedTools: Set<String> = []
@@ -207,6 +223,60 @@ final class ChatViewModel: ObservableObject {
         return false
     }
 
+    var activeExternalProvider: ExternalAPIProvider? {
+        if case .external(let provider) = activeSelection { return provider }
+        return nil
+    }
+
+    var localModelSupportsThinking: Bool {
+        guard case .local(let url) = activeSelection else { return false }
+        return url.lastPathComponent.lowercased().contains("qwen")
+    }
+
+    func selectCloudModel(provider: ExternalAPIProvider, model: String) {
+        externalAPIs.setModelName(model, for: provider)
+        if activeSelection == .external(provider) {
+            refreshExternalAPIStatus()
+        } else {
+            selectModel(.external(provider))
+        }
+    }
+
+    func reloadCurrentLocalModel() {
+        guard case .local(let url) = activeSelection else { return }
+        selectModel(.local(url))
+    }
+
+    func resetSystemPrompt() {
+        customSystemPrompt = Self.defaultSystemPrompt
+        refreshSystemMessage()
+    }
+
+    func attachFilesPanel() {
+        let panel = NSOpenPanel()
+        panel.title = "Attach Files (Text, Code, PDF, or Images)"
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK else { return }
+        addAttachments(urls: panel.urls)
+    }
+
+    func addAttachments(urls: [URL]) {
+        for url in urls {
+            guard !pendingAttachments.contains(where: { $0.originalPath == url.path }) else { continue }
+            do {
+                let att = try ChatAttachment.load(from: url)
+                pendingAttachments.append(att)
+            } catch {
+                messages.append(ChatMessageItem(role: .error, content: "Could not attach \(url.lastPathComponent): \(error.localizedDescription)"))
+            }
+        }
+    }
+
+    func removeAttachment(id: UUID) {
+        pendingAttachments.removeAll { $0.id == id }
+    }
+
     func selectModel(_ selection: ModelSelection) {
         modelSwitchGeneration &+= 1
         let switchID = modelSwitchGeneration
@@ -261,7 +331,8 @@ final class ChatViewModel: ObservableObject {
 
                 let fileBytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
                 let physicalGB = Double(ProcessInfo.processInfo.physicalMemory) / pow(1024.0, 3.0)
-                let chosenCtx = (physicalGB <= 9.0 && Double(fileBytes) > 3.6 * pow(1024.0, 3.0)) ? 2048 : 4096
+                let autoCtx = (physicalGB <= 9.0 && Double(fileBytes) > 3.6 * pow(1024.0, 3.0)) ? 2048 : 4096
+                let chosenCtx = self.localContextSizeOverride > 0 ? self.localContextSizeOverride : autoCtx
 
                 do {
                     let (loaded, desc) = try await Task.detached(priority: .userInitiated) {
@@ -281,6 +352,8 @@ final class ChatViewModel: ObservableObject {
                     self.engine = loaded
                     self.selectedModelURL = url
                     self.activeSelection = .local(url)
+                    self.loadedContextSize = chosenCtx
+                    self.loadedModelDesc = desc
                     self.isLoadingModel = false
                     self.modelStatus = "\(url.lastPathComponent) (\(desc), ctx \(chosenCtx)) — Metal ready"
                 } catch {
@@ -714,7 +787,8 @@ final class ChatViewModel: ObservableObject {
 
     func sendMessage() {
         let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isGenerating, !isLoadingModel else { return }
+        let attachments = pendingAttachments
+        guard (!trimmed.isEmpty || !attachments.isEmpty), !isGenerating, !isLoadingModel else { return }
 
         let chosenProvider: ExternalAPIProvider?
         if case .external(let provider) = activeSelection {
@@ -738,9 +812,23 @@ final class ChatViewModel: ObservableObject {
         voice.stopListening()
         voice.beginStreamingSpeech()
         inputText = ""
-        messages.append(ChatMessageItem(role: .user, content: trimmed))
+        pendingAttachments.removeAll()
+
+        let displayBody = trimmed.isEmpty
+            ? "Sent \(attachments.count) attached \(attachments.count == 1 ? "file" : "files")."
+            : trimmed
+        messages.append(ChatMessageItem(
+            role: .user,
+            content: displayBody,
+            attachmentLabels: attachments.map(\.summaryChip)
+        ))
         refreshSystemMessage()
-        apiMessages.append(["role": "user", "content": trimmed])
+        let userPayload = ChatAttachment.composeUserMessagePayload(
+            userText: trimmed,
+            attachments: attachments,
+            isCloud: chosenProvider != nil
+        )
+        apiMessages.append(userPayload)
         isGenerating = true
 
         let localEngine = engine
@@ -772,6 +860,9 @@ final class ChatViewModel: ObservableObject {
 
             let snapshot = apiMessages
             let temp = temperature
+            let curTopP = topP
+            let curTopK = topK
+            let curMaxTokens = maxOutputTokens
             let thinking = enableThinking
             let tools = enableTools ? LocalTools.schema : nil
 
@@ -803,7 +894,9 @@ final class ChatViewModel: ObservableObject {
                         messages: snapshot,
                         tools: tools,
                         temperature: temp,
-                        maxTokens: 2048,
+                        maxTokens: curMaxTokens,
+                        topP: curTopP,
+                        enableThinking: thinking,
                         callbacks: callbacks
                     )
                 } else if let engine = localEngine {
@@ -811,8 +904,10 @@ final class ChatViewModel: ObservableObject {
                         messages: snapshot,
                         tools: tools,
                         temperature: temp,
-                        maxTokens: 2048,
+                        maxTokens: curMaxTokens,
                         enableThinking: thinking,
+                        topP: curTopP,
+                        topK: curTopK,
                         callbacks: callbacks
                     )
                 } else {

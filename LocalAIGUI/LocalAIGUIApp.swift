@@ -41,7 +41,7 @@ struct LocalAIGUIApp: App {
                     }
                 }
         }
-        .defaultSize(width: 1060, height: 680)
+        .defaultSize(width: 1240, height: 700)
         .commands {
             // App Menu: About & Settings
             CommandGroup(replacing: .appInfo) {
@@ -85,6 +85,13 @@ struct LocalAIGUIApp: App {
 
                 Divider()
 
+                Button("Attach Files…") {
+                    viewModel.attachFilesPanel()
+                }
+                .keyboardShortcut("u", modifiers: .command)
+
+                Divider()
+
                 Button("Import Conversation…") {
                     viewModel.importConversationPanel()
                 }
@@ -117,6 +124,13 @@ struct LocalAIGUIApp: App {
                     }
                 }
                 .keyboardShortcut("\\", modifiers: .command)
+
+                Button(viewModel.showInspector ? "Hide Model Controls Panel" : "Show Model Controls Panel") {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        viewModel.showInspector.toggle()
+                    }
+                }
+                .keyboardShortcut("\\", modifiers: [.command, .option])
 
                 Divider()
 

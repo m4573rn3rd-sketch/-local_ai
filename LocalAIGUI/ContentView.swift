@@ -1,16 +1,18 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     @ObservedObject var viewModel: ChatViewModel
     @ObservedObject var voice: VoiceController
     @ObservedObject var externalAPIs: ExternalAPISettingsStore
+    @State private var isDroppingFiles: Bool = false
 
     var body: some View {
         HSplitView {
             if viewModel.showSidebar {
                 ConversationSidebarView(viewModel: viewModel)
-                    .frame(minWidth: 235, idealWidth: 270, maxWidth: 360)
+                    .frame(minWidth: 225, idealWidth: 260, maxWidth: 340)
             }
 
             VStack(spacing: 0) {
@@ -20,7 +22,44 @@ struct ContentView: View {
                 Divider()
                 inputBar
             }
-            .frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
+            .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+            .overlay {
+                if isDroppingFiles {
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2.5, dash: [8, 5]))
+                        .background(Color.accentColor.opacity(0.08))
+                        .overlay {
+                            Label("Drop files to attach to message", systemImage: "paperclip.circle.fill")
+                                .font(.headline)
+                                .padding(14)
+                                .background(.regularMaterial)
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+                        .padding(10)
+                        .allowsHitTesting(false)
+                }
+            }
+            .onDrop(of: [UTType.fileURL], isTargeted: $isDroppingFiles) { providers in
+                for provider in providers {
+                    provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                        guard let data = item as? Data,
+                              let url = URL(dataRepresentation: data, relativeTo: nil) else { return }
+                        Task { @MainActor in
+                            viewModel.addAttachments(urls: [url])
+                        }
+                    }
+                }
+                return true
+            }
+
+            if viewModel.showInspector {
+                ModelInspectorView(
+                    viewModel: viewModel,
+                    voice: voice,
+                    externalAPIs: externalAPIs
+                )
+                .frame(minWidth: 245, idealWidth: 280, maxWidth: 360)
+            }
         }
         .toolbar {
             ToolbarItem(placement: .navigation) {
@@ -35,28 +74,81 @@ struct ContentView: View {
             }
 
             ToolbarItemGroup(placement: .automatic) {
-                Picker("Model", selection: Binding<ModelSelection?>(
-                    get: { viewModel.activeSelection },
-                    set: { newSel in
-                        if let newSel { viewModel.selectModel(newSel) }
-                    }
-                )) {
+                Menu {
                     Section("Local Models (Apple Silicon Metal)") {
-                        ForEach(viewModel.availableModels, id: \.self) { url in
-                            Text(url.lastPathComponent)
-                                .tag(Optional(ModelSelection.local(url)))
+                        if viewModel.availableModels.isEmpty {
+                            Text("No local .gguf files found")
+                        } else {
+                            ForEach(viewModel.availableModels, id: \.self) { url in
+                                Button {
+                                    viewModel.selectModel(.local(url))
+                                } label: {
+                                    HStack {
+                                        Text(url.lastPathComponent)
+                                        if viewModel.activeSelection == .local(url) {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
+
                     Section("External APIs (Cloud)") {
                         ForEach(ExternalAPIProvider.allCases) { provider in
-                            let keyNote = externalAPIs.hasKey(for: provider) ? "" : " (Add Key)"
-                            Text("\(provider.displayName) — \(externalAPIs.modelName(for: provider))\(keyNote)")
-                                .tag(Optional(ModelSelection.external(provider)))
+                            let hasKey = externalAPIs.hasKey(for: provider)
+                            let currentModel = externalAPIs.modelName(for: provider)
+                            let modelChoices: [String] = {
+                                var list = provider.suggestedModels
+                                if !list.contains(currentModel) {
+                                    list.insert(currentModel, at: 0)
+                                }
+                                return list
+                            }()
+
+                            Menu {
+                                ForEach(modelChoices, id: \.self) { modelID in
+                                    Button {
+                                        viewModel.selectCloudModel(provider: provider, model: modelID)
+                                    } label: {
+                                        HStack {
+                                            Text(modelID)
+                                            if viewModel.activeSelection == .external(provider) && currentModel == modelID {
+                                                Image(systemName: "checkmark")
+                                            }
+                                        }
+                                    }
+                                }
+                                Divider()
+                                Button("Configure \(provider.shortName) Key & Custom Model…") {
+                                    viewModel.showSettingsSheet = true
+                                }
+                            } label: {
+                                Text("\(provider.displayName)\(hasKey ? "" : " (Add Key)")")
+                            }
                         }
                     }
+
+                    Divider()
+
+                    Button("Open Local .gguf File…") {
+                        viewModel.pickModelFile()
+                    }
+                    Button("Settings & Download Models…") {
+                        viewModel.refreshModels()
+                        viewModel.showSettingsSheet = true
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: viewModel.isUsingExternalAPI ? "cloud" : "cpu")
+                        Text(viewModel.activeModelDisplayName)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    .frame(maxWidth: 230)
                 }
-                .frame(maxWidth: 260)
-                .help("Switch between local Metal models and External APIs (safely stops and unloads the running model first)")
+                .menuStyle(.borderedButton)
+                .help("Switch between local Metal models and Cloud API models (Gemini, ChatGPT, Claude)")
 
                 Button {
                     viewModel.pickModelFile()
@@ -107,6 +199,15 @@ struct ContentView: View {
                     Label("Clear", systemImage: "trash")
                 }
                 .help("Clear conversation (⌘K)")
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        viewModel.showInspector.toggle()
+                    }
+                } label: {
+                    Label("Controls", systemImage: "sidebar.right")
+                }
+                .help("Toggle Model Controls Panel (⌥⌘\\)")
             }
         }
         .sheet(isPresented: $viewModel.showMemorySheet) {
@@ -256,7 +357,59 @@ struct ContentView: View {
                 .padding(.horizontal, 4)
             }
 
+            if !viewModel.pendingAttachments.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(viewModel.pendingAttachments) { att in
+                                HStack(spacing: 5) {
+                                    Image(systemName: att.iconName)
+                                        .font(.caption)
+                                        .foregroundStyle(Color.accentColor)
+                                    Text(att.summaryChip)
+                                        .font(.caption)
+                                        .lineLimit(1)
+                                    Button {
+                                        viewModel.removeAttachment(id: att.id)
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("Remove \(att.filename)")
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color(nsColor: .controlBackgroundColor))
+                                .clipShape(Capsule())
+                                .overlay(
+                                    Capsule().stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+                                )
+                            }
+                        }
+                    }
+                    if !viewModel.isUsingExternalAPI && viewModel.pendingAttachments.contains(where: \.isImage) {
+                        Text("Tip: Images are analyzed visually on Gemini, ChatGPT, and Claude. Local GGUF models receive file metadata only.")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                    }
+                }
+                .padding(.horizontal, 2)
+            }
+
             HStack(alignment: .bottom, spacing: 10) {
+                Button {
+                    viewModel.attachFilesPanel()
+                } label: {
+                    Image(systemName: "paperclip.circle")
+                        .font(.system(size: 24))
+                        .foregroundStyle(viewModel.pendingAttachments.isEmpty ? Color.secondary : Color.accentColor)
+                }
+                .buttonStyle(.plain)
+                .disabled(viewModel.isLoadingModel)
+                .help("Attach files (Text, Code, PDF, Images) (⌘U)")
+
                 if voice.microphoneEnabled {
                     Button {
                         voice.toggleListening(existingDraft: viewModel.inputText)
@@ -328,7 +481,7 @@ struct ContentView: View {
     }
 
     private var canSend: Bool {
-        !viewModel.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        (!viewModel.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !viewModel.pendingAttachments.isEmpty)
             && !viewModel.isLoadingModel
             && !viewModel.isGenerating
     }
@@ -346,12 +499,26 @@ private struct MessageBubble: View {
             VStack(alignment: .leading, spacing: 6) {
                 switch item.role {
                 case .user:
-                    Text(item.content)
-                        .textSelection(.enabled)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Color.accentColor.opacity(0.18))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                    VStack(alignment: .leading, spacing: 6) {
+                        if !item.attachmentLabels.isEmpty {
+                            HStack(spacing: 4) {
+                                ForEach(item.attachmentLabels, id: \.self) { label in
+                                    Label(label, systemImage: "paperclip")
+                                        .font(.caption2)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.accentColor.opacity(0.22))
+                                        .clipShape(Capsule())
+                                }
+                            }
+                        }
+                        Text(item.content)
+                            .textSelection(.enabled)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Color.accentColor.opacity(0.18))
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
 
                 case .assistant:
                     VStack(alignment: .leading, spacing: 6) {
@@ -1511,6 +1678,8 @@ struct HelpSheetView: View {
                     GroupBox("Keyboard Shortcuts") {
                         Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 6) {
                             ShortcutRow(keys: "⌘ \\", desc: "Show / Hide Conversations & Folders Sidebar")
+                            ShortcutRow(keys: "⌥ ⌘ \\", desc: "Show / Hide Right Model Controls Panel")
+                            ShortcutRow(keys: "⌘ U", desc: "Attach Files (Text, Code, PDF, Images)")
                             ShortcutRow(keys: "⇧ ⌘ N", desc: "Create New Conversation Folder")
                             ShortcutRow(keys: "⇧ ⌘ D", desc: "Toggle Light / Dark Mode")
                             ShortcutRow(keys: "⌘ ,", desc: "Open Settings, Voice & Model Downloads")
@@ -2131,5 +2300,436 @@ private struct RenameSessionSheet: View {
         guard !trimmed.isEmpty else { return }
         onCommit(trimmed)
         dismiss()
+    }
+}
+
+// MARK: - Right Inspector Panel (Live Model-Specific Controls)
+
+struct ModelInspectorView: View {
+    @ObservedObject var viewModel: ChatViewModel
+    @ObservedObject var voice: VoiceController
+    @ObservedObject var externalAPIs: ExternalAPISettingsStore
+
+    @State private var customCloudModelInput: String = ""
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Header
+            HStack(spacing: 6) {
+                Image(systemName: "slider.horizontal.3")
+                    .foregroundStyle(Color.accentColor)
+                Text("Model Controls")
+                    .font(.headline)
+                Spacer()
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        viewModel.showInspector = false
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .help("Hide Model Controls Panel (⌥⌘\\)")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    // 1. Active Model Card & Cloud Model Selector
+                    activeModelSection
+
+                    // 2. Supported Capabilities Badges
+                    capabilitiesSection
+
+                    // 3. Generation & Sampling Parameters (Adapts per Model)
+                    parametersSection
+
+                    // 4. System Prompt Override
+                    systemPromptSection
+
+                    // 5. Tools, Attachments & Voice Quick Controls
+                    quickTogglesSection
+                }
+                .padding(12)
+            }
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+        .onAppear { syncCloudModelInput() }
+        .onChange(of: viewModel.activeSelection) { syncCloudModelInput() }
+    }
+
+    private func syncCloudModelInput() {
+        if let provider = viewModel.activeExternalProvider {
+            customCloudModelInput = externalAPIs.modelName(for: provider)
+        } else {
+            customCloudModelInput = ""
+        }
+    }
+
+    @ViewBuilder
+    private var activeModelSection: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 8) {
+                if let provider = viewModel.activeExternalProvider {
+                    let currentModel = externalAPIs.modelName(for: provider)
+                    let hasKey = externalAPIs.hasKey(for: provider)
+
+                    HStack {
+                        Label(provider.displayName, systemImage: "cloud.fill")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Text(hasKey ? "API Ready" : "Key Needed")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(hasKey ? .green : .orange)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background((hasKey ? Color.green : Color.orange).opacity(0.15))
+                            .clipShape(Capsule())
+                    }
+
+                    // Cloud Model Preset Picker
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Cloud Model")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Picker("Cloud Model", selection: Binding(
+                            get: { currentModel },
+                            set: { newModel in
+                                customCloudModelInput = newModel
+                                viewModel.selectCloudModel(provider: provider, model: newModel)
+                            }
+                        )) {
+                            let choices: [String] = {
+                                var arr = provider.suggestedModels
+                                if !arr.contains(currentModel) { arr.insert(currentModel, at: 0) }
+                                return arr
+                            }()
+                            ForEach(choices, id: \.self) { m in
+                                Text(m).tag(m)
+                            }
+                        }
+                        .labelsHidden()
+                    }
+
+                    // Custom Model ID override
+                    HStack(spacing: 6) {
+                        TextField("Custom model ID…", text: $customCloudModelInput)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.caption.monospaced())
+                            .onSubmit {
+                                viewModel.selectCloudModel(provider: provider, model: customCloudModelInput)
+                            }
+                        Button("Apply") {
+                            viewModel.selectCloudModel(provider: provider, model: customCloudModelInput)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(customCloudModelInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+
+                    if !hasKey {
+                        Button("Add \(provider.shortName) API Key…") {
+                            viewModel.showSettingsSheet = true
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                } else if case .local(let url) = viewModel.activeSelection {
+                    HStack {
+                        Label("Local Metal GPU", systemImage: "cpu.fill")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Text("ctx \(viewModel.loadedContextSize)")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.secondary.opacity(0.15))
+                            .clipShape(Capsule())
+                    }
+
+                    Text(url.lastPathComponent)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+
+                    if !viewModel.loadedModelDesc.isEmpty {
+                        Text(viewModel.loadedModelDesc)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    HStack(spacing: 6) {
+                        Button("Reload") {
+                            viewModel.reloadCurrentLocalModel()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(viewModel.isLoadingModel)
+
+                        Button("Unload") {
+                            viewModel.unloadLocalModel()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(viewModel.isLoadingModel)
+                    }
+                } else {
+                    Text("No model active")
+                        .font(.subheadline.weight(.medium))
+                    Text("Pick a local .gguf model or a Cloud API from the top toolbar dropdown.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(4)
+        } label: {
+            Text("Active Model")
+                .font(.caption.weight(.semibold))
+        }
+    }
+
+    private var capabilitiesSection: some View {
+        let isCloud = viewModel.isUsingExternalAPI
+        let activeCloudModel = viewModel.activeExternalProvider.map { externalAPIs.modelName(for: $0) } ?? ""
+        let supportsVision = isCloud
+        let supportsReasoning: Bool = {
+            if let provider = viewModel.activeExternalProvider {
+                return provider.supportsThinkingControl(for: activeCloudModel)
+            }
+            return viewModel.localModelSupportsThinking
+        }()
+
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("Capabilities")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 105), spacing: 6)], alignment: .leading, spacing: 6) {
+                CapabilityBadge(label: isCloud ? "Cloud Streaming" : "Metal GPU", icon: isCloud ? "cloud" : "bolt.fill", tint: .blue)
+                CapabilityBadge(label: "Text & PDF Files", icon: "doc.text", tint: .teal)
+                if supportsVision {
+                    CapabilityBadge(label: "Image Vision", icon: "photo", tint: .purple)
+                }
+                if supportsReasoning {
+                    CapabilityBadge(label: "Reasoning", icon: "brain", tint: .orange)
+                }
+                CapabilityBadge(label: "Local Tools", icon: "wrench.and.screwdriver", tint: .green)
+            }
+        }
+    }
+
+    private var parametersSection: some View {
+        let provider = viewModel.activeExternalProvider
+        let cloudModel = provider.map { externalAPIs.modelName(for: $0) } ?? ""
+        let supportsTemp = provider?.supportsTemperature(for: cloudModel) ?? true
+        let supportsTopP = provider?.supportsTopP(for: cloudModel) ?? true
+        let isLocal = !viewModel.isUsingExternalAPI
+        let maxTokenCeiling: Double = isLocal ? 4096 : 8192
+
+        return GroupBox {
+            VStack(alignment: .leading, spacing: 10) {
+                // Temperature
+                if supportsTemp {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text("Temperature")
+                                .font(.caption)
+                            Spacer()
+                            Text(String(format: "%.2f", viewModel.temperature))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(value: $viewModel.temperature, in: 0.0...2.0, step: 0.05)
+                    }
+                } else {
+                    Text("Temperature & Top-P are managed automatically by \(cloudModel).")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+
+                // Top-P
+                if supportsTopP {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text("Top-P")
+                                .font(.caption)
+                            Spacer()
+                            Text(String(format: "%.2f", viewModel.topP))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(value: $viewModel.topP, in: 0.1...1.0, step: 0.05)
+                    }
+                }
+
+                // Top-K (Local Metal llama.cpp sampler)
+                if isLocal {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text("Top-K (Local Sampler)")
+                                .font(.caption)
+                            Spacer()
+                            Text("\(viewModel.topK)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(
+                            value: Binding(
+                                get: { Double(viewModel.topK) },
+                                set: { viewModel.topK = Int($0.rounded()) }
+                            ),
+                            in: 1...100,
+                            step: 1
+                        )
+                    }
+                }
+
+                // Max Output Tokens
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text("Max Output Tokens")
+                            .font(.caption)
+                        Spacer()
+                        Text("\(viewModel.maxOutputTokens)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { min(maxTokenCeiling, Double(viewModel.maxOutputTokens)) },
+                            set: { viewModel.maxOutputTokens = Int(($0 / 128).rounded()) * 128 }
+                        ),
+                        in: 256...maxTokenCeiling,
+                        step: 128
+                    )
+                }
+
+                // Local Context Window selector
+                if isLocal {
+                    Divider()
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Context Window")
+                                .font(.caption)
+                            Spacer()
+                            Picker("Context", selection: $viewModel.localContextSizeOverride) {
+                                Text("Auto").tag(0)
+                                Text("2048").tag(2048)
+                                Text("4096").tag(4096)
+                                Text("8192").tag(8192)
+                            }
+                            .labelsHidden()
+                            .frame(width: 84)
+                        }
+                        if viewModel.localContextSizeOverride > 0 && viewModel.localContextSizeOverride != viewModel.loadedContextSize {
+                            Button("Apply Context & Reload Model") {
+                                viewModel.reloadCurrentLocalModel()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        }
+                        Text("Auto uses 2048 for >3.6 GB models on 8 GB Macs to prevent Metal OOM.")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+
+                // Thinking / Reasoning toggle where supported
+                if viewModel.localModelSupportsThinking || (provider == .gemini && cloudModel.lowercased().contains("2.5-flash")) {
+                    Divider()
+                    Toggle(
+                        provider == .gemini ? "Gemini 2.5 Thinking" : "Thinking / Reasoning Mode",
+                        isOn: $viewModel.enableThinking
+                    )
+                    .font(.caption)
+                }
+            }
+            .padding(4)
+        } label: {
+            Text("Parameters")
+                .font(.caption.weight(.semibold))
+        }
+    }
+
+    private var systemPromptSection: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 6) {
+                TextEditor(text: $viewModel.customSystemPrompt)
+                    .font(.caption)
+                    .frame(minHeight: 68, maxHeight: 110)
+                    .padding(4)
+                    .background(Color(nsColor: .controlBackgroundColor))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
+                    )
+                HStack {
+                    Button("Reset Default") {
+                        viewModel.resetSystemPrompt()
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    Spacer()
+                }
+            }
+            .padding(4)
+        } label: {
+            Text("System Prompt")
+                .font(.caption.weight(.semibold))
+        }
+    }
+
+    private var quickTogglesSection: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle("Local Tool-Calling", isOn: $viewModel.enableTools)
+                    .font(.caption)
+                Toggle("Auto-Approve Memory (.md)", isOn: $viewModel.autoApproveMemory)
+                    .font(.caption)
+                Divider()
+                Toggle("Spoken Responses (TTS)", isOn: $voice.spokenResponsesEnabled)
+                    .font(.caption)
+                Toggle("Microphone Input (⌘L)", isOn: $voice.microphoneEnabled)
+                    .font(.caption)
+                Divider()
+                Button {
+                    viewModel.attachFilesPanel()
+                } label: {
+                    Label("Attach Files (Text, PDF, Image)…", systemImage: "paperclip")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            .padding(4)
+        } label: {
+            Text("Tools, Voice & Files")
+                .font(.caption.weight(.semibold))
+        }
+    }
+}
+
+private struct CapabilityBadge: View {
+    let label: String
+    let icon: String
+    let tint: Color
+
+    var body: some View {
+        Label(label, systemImage: icon)
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(tint.opacity(0.14))
+            .clipShape(Capsule())
+            .lineLimit(1)
     }
 }

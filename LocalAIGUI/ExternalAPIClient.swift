@@ -39,6 +39,30 @@ enum ExternalAPIProvider: String, CaseIterable, Identifiable, Codable, Hashable 
         }
     }
 
+    func supportsTemperature(for model: String) -> Bool {
+        if self == .openai {
+            let lower = model.lowercased()
+            return !(lower.hasPrefix("o1") || lower.hasPrefix("o3") || lower.hasPrefix("o4"))
+        }
+        return true
+    }
+
+    func supportsTopP(for model: String) -> Bool {
+        supportsTemperature(for: model)
+    }
+
+    func supportsThinkingControl(for model: String) -> Bool {
+        switch self {
+        case .gemini:
+            return model.lowercased().contains("2.5")
+        case .openai:
+            let lower = model.lowercased()
+            return lower.hasPrefix("o1") || lower.hasPrefix("o3") || lower.hasPrefix("o4")
+        case .claude:
+            return model.lowercased().contains("sonnet-4") || model.lowercased().contains("3-7")
+        }
+    }
+
     var keyPlaceholder: String {
         switch self {
         case .gemini: return "AIza..."
@@ -114,6 +138,17 @@ final class ExternalAPISettingsStore: ObservableObject {
         return trimmed.isEmpty ? provider.defaultModel : trimmed
     }
 
+    func setModelName(_ model: String, for provider: ExternalAPIProvider) {
+        let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        switch provider {
+        case .gemini: geminiModel = trimmed
+        case .openai: openaiModel = trimmed
+        case .claude: claudeModel = trimmed
+        }
+        save()
+    }
+
     func save() {
         let config = ExternalAPIConfigDisk(
             keys: [
@@ -174,6 +209,8 @@ enum ExternalAPIClient {
         tools: [[String: Any]]?,
         temperature: Double,
         maxTokens: Int,
+        topP: Double = 0.95,
+        enableThinking: Bool = false,
         callbacks: StreamCallbacks
     ) async throws -> (content: String, thinking: String, toolCalls: [ToolCallItem], timings: [String: Any], interrupted: Bool) {
         let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -194,6 +231,7 @@ enum ExternalAPIClient {
                 tools: tools,
                 temperature: temperature,
                 maxTokens: maxTokens,
+                topP: topP,
                 callbacks: callbacks
             )
         case .gemini:
@@ -204,6 +242,8 @@ enum ExternalAPIClient {
                 tools: tools,
                 temperature: temperature,
                 maxTokens: maxTokens,
+                topP: topP,
+                enableThinking: enableThinking,
                 callbacks: callbacks
             )
         case .claude:
@@ -214,6 +254,7 @@ enum ExternalAPIClient {
                 tools: tools,
                 temperature: temperature,
                 maxTokens: maxTokens,
+                topP: topP,
                 callbacks: callbacks
             )
         }
@@ -226,11 +267,34 @@ enum ExternalAPIClient {
         messages: [[String: Any]],
         tools: [[String: Any]]?,
         temperature: Double,
-        maxTokens: Int
+        maxTokens: Int,
+        topP: Double = 0.95
     ) -> [String: Any] {
+        let formattedMessages: [[String: Any]] = messages.map { msg in
+            var clean = msg
+            if let images = clean.removeValue(forKey: "image_attachments") as? [[String: Any]],
+               !images.isEmpty,
+               (clean["role"] as? String) == "user" {
+                var contentParts: [[String: Any]] = []
+                if let text = clean["content"] as? String, !text.isEmpty {
+                    contentParts.append(["type": "text", "text": text])
+                }
+                for img in images {
+                    if let mime = img["mime_type"] as? String, let b64 = img["base64"] as? String {
+                        contentParts.append([
+                            "type": "image_url",
+                            "image_url": ["url": "data:\(mime);base64,\(b64)"]
+                        ])
+                    }
+                }
+                clean["content"] = contentParts
+            }
+            return clean
+        }
+
         var payload: [String: Any] = [
             "model": model,
-            "messages": messages,
+            "messages": formattedMessages,
             "stream": true
         ]
         let lower = model.lowercased()
@@ -240,6 +304,7 @@ enum ExternalAPIClient {
         } else {
             payload["max_tokens"] = maxTokens
             payload["temperature"] = temperature
+            payload["top_p"] = topP
         }
         if let tools, !tools.isEmpty {
             payload["tools"] = tools
@@ -252,7 +317,9 @@ enum ExternalAPIClient {
         messages: [[String: Any]],
         tools: [[String: Any]]?,
         temperature: Double,
-        maxTokens: Int
+        maxTokens: Int,
+        topP: Double = 0.95,
+        enableThinking: Bool = true
     ) -> [String: Any] {
         var systemParts: [String] = []
         var contents: [[String: Any]] = []
@@ -268,9 +335,28 @@ enum ExternalAPIClient {
             }
 
             if role == "user" {
+                var userParts: [[String: Any]] = []
+                if !text.isEmpty {
+                    userParts.append(["text": text])
+                }
+                if let images = msg["image_attachments"] as? [[String: Any]] {
+                    for img in images {
+                        if let mime = img["mime_type"] as? String, let b64 = img["base64"] as? String {
+                            userParts.append([
+                                "inlineData": [
+                                    "mimeType": mime,
+                                    "data": b64
+                                ]
+                            ])
+                        }
+                    }
+                }
+                if userParts.isEmpty {
+                    userParts.append(["text": ""])
+                }
                 contents.append([
                     "role": "user",
-                    "parts": [["text": text]]
+                    "parts": userParts
                 ])
             } else if role == "assistant" {
                 var parts: [[String: Any]] = []
@@ -330,12 +416,18 @@ enum ExternalAPIClient {
             }
         }
 
+        var genConfig: [String: Any] = [
+            "temperature": temperature,
+            "topP": topP,
+            "maxOutputTokens": maxTokens
+        ]
+        if !enableThinking {
+            genConfig["thinkingConfig"] = ["thinkingBudget": 0]
+        }
+
         var payload: [String: Any] = [
             "contents": contents,
-            "generationConfig": [
-                "temperature": temperature,
-                "maxOutputTokens": maxTokens
-            ]
+            "generationConfig": genConfig
         ]
 
         if !systemParts.isEmpty {
@@ -370,7 +462,8 @@ enum ExternalAPIClient {
         messages: [[String: Any]],
         tools: [[String: Any]]?,
         temperature: Double,
-        maxTokens: Int
+        maxTokens: Int,
+        topP: Double = 0.95
     ) -> [String: Any] {
         var systemParts: [String] = []
         var anthropicMessages: [[String: Any]] = []
@@ -385,10 +478,30 @@ enum ExternalAPIClient {
             }
 
             if role == "user" {
-                anthropicMessages.append([
-                    "role": "user",
-                    "content": text
-                ])
+                if let images = msg["image_attachments"] as? [[String: Any]], !images.isEmpty {
+                    var blocks: [[String: Any]] = []
+                    for img in images {
+                        if let mime = img["mime_type"] as? String, let b64 = img["base64"] as? String {
+                            blocks.append([
+                                "type": "image",
+                                "source": [
+                                    "type": "base64",
+                                    "media_type": mime,
+                                    "data": b64
+                                ]
+                            ])
+                        }
+                    }
+                    if !text.isEmpty {
+                        blocks.append(["type": "text", "text": text])
+                    }
+                    anthropicMessages.append(["role": "user", "content": blocks])
+                } else {
+                    anthropicMessages.append([
+                        "role": "user",
+                        "content": text
+                    ])
+                }
             } else if role == "assistant" {
                 var blocks: [[String: Any]] = []
                 if !text.isEmpty {
@@ -444,6 +557,7 @@ enum ExternalAPIClient {
             "model": model,
             "max_tokens": maxTokens,
             "temperature": temperature,
+            "top_p": topP,
             "stream": true,
             "messages": anthropicMessages
         ]
@@ -480,6 +594,7 @@ enum ExternalAPIClient {
         tools: [[String: Any]]?,
         temperature: Double,
         maxTokens: Int,
+        topP: Double,
         callbacks: StreamCallbacks
     ) async throws -> (content: String, thinking: String, toolCalls: [ToolCallItem], timings: [String: Any], interrupted: Bool) {
         let t0 = DispatchTime.now().uptimeNanoseconds
@@ -493,7 +608,8 @@ enum ExternalAPIClient {
             messages: messages,
             tools: tools,
             temperature: temperature,
-            maxTokens: maxTokens
+            maxTokens: maxTokens,
+            topP: topP
         )
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
@@ -560,6 +676,8 @@ enum ExternalAPIClient {
         tools: [[String: Any]]?,
         temperature: Double,
         maxTokens: Int,
+        topP: Double,
+        enableThinking: Bool,
         callbacks: StreamCallbacks
     ) async throws -> (content: String, thinking: String, toolCalls: [ToolCallItem], timings: [String: Any], interrupted: Bool) {
         let t0 = DispatchTime.now().uptimeNanoseconds
@@ -569,11 +687,14 @@ enum ExternalAPIClient {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
+        let canDisableThinking = model.lowercased().contains("2.5-flash")
         let payload = buildGeminiPayload(
             messages: messages,
             tools: tools,
             temperature: temperature,
-            maxTokens: maxTokens
+            maxTokens: maxTokens,
+            topP: topP,
+            enableThinking: canDisableThinking ? enableThinking : true
         )
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
@@ -645,6 +766,7 @@ enum ExternalAPIClient {
         tools: [[String: Any]]?,
         temperature: Double,
         maxTokens: Int,
+        topP: Double,
         callbacks: StreamCallbacks
     ) async throws -> (content: String, thinking: String, toolCalls: [ToolCallItem], timings: [String: Any], interrupted: Bool) {
         let t0 = DispatchTime.now().uptimeNanoseconds
@@ -659,7 +781,8 @@ enum ExternalAPIClient {
             messages: messages,
             tools: tools,
             temperature: temperature,
-            maxTokens: maxTokens
+            maxTokens: maxTokens,
+            topP: topP
         )
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
 

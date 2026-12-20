@@ -403,4 +403,77 @@ final class MemoryStoreTests: XCTestCase {
         XCTAssertEqual(afterDeleteFolder.sessions.count, 3)
         XCTAssertTrue(afterDeleteFolder.sessions.allSatisfy { $0.folderID == nil })
     }
+
+    func testFileAttachmentsAndMultimodalPayloads() throws {
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        // 1. Text / Swift file attachment
+        let codeURL = tempDir.appendingPathComponent("sample.swift")
+        try "let answer = 42\n".write(to: codeURL, atomically: true, encoding: .utf8)
+        let codeAtt = try ChatAttachment.load(from: codeURL)
+        XCTAssertFalse(codeAtt.isImage)
+        XCTAssertEqual(codeAtt.filename, "sample.swift")
+
+        // 2. Synthetic image attachment
+        let imgAtt = ChatAttachment(
+            filename: "photo.png",
+            fileExtension: "png",
+            byteCount: 128,
+            originalPath: "/tmp/photo.png",
+            kind: .image(mimeType: "image/jpeg", base64: "AAAA", width: 100, height: 80)
+        )
+
+        // Local GGUF message embeds text & provides safe note for images
+        let localPayload = ChatAttachment.composeUserMessagePayload(
+            userText: "Explain this.",
+            attachments: [codeAtt, imgAtt],
+            isCloud: false
+        )
+        let localContent = try XCTUnwrap(localPayload["content"] as? String)
+        XCTAssertTrue(localContent.contains("[Attached file: sample.swift]"))
+        XCTAssertTrue(localContent.contains("let answer = 42"))
+        XCTAssertTrue(localContent.contains("local text-only GGUF"))
+        XCTAssertNil(localPayload["image_attachments"])
+
+        // Cloud message preserves image_attachments and formats natively for OpenAI, Gemini & Claude
+        let cloudPayload = ChatAttachment.composeUserMessagePayload(
+            userText: "Describe both.",
+            attachments: [codeAtt, imgAtt],
+            isCloud: true
+        )
+        let cloudImages = try XCTUnwrap(cloudPayload["image_attachments"] as? [[String: Any]])
+        XCTAssertEqual(cloudImages.count, 1)
+
+        let oai = ExternalAPIClient.buildOpenAIPayload(
+            model: "gpt-4o",
+            messages: [cloudPayload],
+            tools: nil,
+            temperature: 0.7,
+            maxTokens: 1024
+        )
+        let oaiMsgs = try XCTUnwrap(oai["messages"] as? [[String: Any]])
+        let oaiParts = try XCTUnwrap(oaiMsgs.first?["content"] as? [[String: Any]])
+        XCTAssertTrue(oaiParts.contains { ($0["type"] as? String) == "image_url" })
+
+        let gem = ExternalAPIClient.buildGeminiPayload(
+            messages: [cloudPayload],
+            tools: nil,
+            temperature: 0.7,
+            maxTokens: 1024
+        )
+        let gemContents = try XCTUnwrap(gem["contents"] as? [[String: Any]])
+        let gemParts = try XCTUnwrap(gemContents.first?["parts"] as? [[String: Any]])
+        XCTAssertTrue(gemParts.contains { $0["inlineData"] != nil })
+
+        let claude = ExternalAPIClient.buildAnthropicPayload(
+            model: "claude-sonnet-4-20250514",
+            messages: [cloudPayload],
+            tools: nil,
+            temperature: 0.7,
+            maxTokens: 1024
+        )
+        let claudeMsgs = try XCTUnwrap(claude["messages"] as? [[String: Any]])
+        let claudeParts = try XCTUnwrap(claudeMsgs.first?["content"] as? [[String: Any]])
+        XCTAssertTrue(claudeParts.contains { ($0["type"] as? String) == "image" })
+    }
 }
