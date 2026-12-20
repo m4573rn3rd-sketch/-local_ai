@@ -32,12 +32,14 @@
 		B10000150000000000000001 /* QwenChatFormatterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000150000000000000001 /* QwenChatFormatterTests.swift */; };
 		B10000160000000000000001 /* MemoryStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000160000000000000001 /* MemoryStoreTests.swift */; };
 		B10000170000000000000001 /* HistoryAndTransfer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000080000000000000001 /* HistoryAndTransfer.swift */; };
+		B10000180000000000000001 /* VoiceController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000090000000000000001 /* VoiceController.swift */; };
 		B10000990000000000000001 /* llama.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* llama.xcframework */; };
 		C10000010000000000000001 /* LocalAIGUIApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000010000000000000001 /* LocalAIGUIApp.swift */; };
 		C10000020000000000000001 /* ChatViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000020000000000000001 /* ChatViewModel.swift */; };
 		C10000030000000000000001 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000030000000000000001 /* ContentView.swift */; };
 		C10000050000000000000001 /* ModelDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000070000000000000001 /* ModelDownloader.swift */; };
 		C10000060000000000000001 /* HistoryAndTransfer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000080000000000000001 /* HistoryAndTransfer.swift */; };
+		C10000070000000000000001 /* VoiceController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000090000000000000001 /* VoiceController.swift */; };
 		C10000040000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = C20000050000000000000001 /* Assets.xcassets */; };
 		C10000120000000000000001 /* TerminalUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000020000000000000001 /* TerminalUI.swift */; };
 		C10000130000000000000001 /* Tools.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000030000000000000001 /* Tools.swift */; };
@@ -99,6 +101,7 @@
 		C20000030000000000000001 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		C20000070000000000000001 /* ModelDownloader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelDownloader.swift; sourceTree = "<group>"; };
 		C20000080000000000000001 /* HistoryAndTransfer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryAndTransfer.swift; sourceTree = "<group>"; };
+		C20000090000000000000001 /* VoiceController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceController.swift; sourceTree = "<group>"; };
 		C20000040000000000000001 /* LocalAIGUI.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = LocalAIGUI.entitlements; sourceTree = "<group>"; };
 		C20000050000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		C20000060000000000000001 /* AppIcon.xcf */ = {isa = PBXFileReference; lastKnownFileType = file; path = AppIcon.xcf; sourceTree = "<group>"; };
@@ -192,6 +195,7 @@
 				C20000030000000000000001 /* ContentView.swift */,
 				C20000070000000000000001 /* ModelDownloader.swift */,
 				C20000080000000000000001 /* HistoryAndTransfer.swift */,
+				C20000090000000000000001 /* VoiceController.swift */,
 				C20000050000000000000001 /* Assets.xcassets */,
 				C20000060000000000000001 /* AppIcon.xcf */,
 				C20000040000000000000001 /* LocalAIGUI.entitlements */,
@@ -348,6 +352,7 @@
 				B10000150000000000000001 /* QwenChatFormatterTests.swift in Sources */,
 				B10000160000000000000001 /* MemoryStoreTests.swift in Sources */,
 				B10000170000000000000001 /* HistoryAndTransfer.swift in Sources */,
+				B10000180000000000000001 /* VoiceController.swift in Sources */,
 				B10000140000000000000001 /* AgentAndServerTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -361,6 +366,7 @@
 				C10000030000000000000001 /* ContentView.swift in Sources */,
 				C10000050000000000000001 /* ModelDownloader.swift in Sources */,
 				C10000060000000000000001 /* HistoryAndTransfer.swift in Sources */,
+				C10000070000000000000001 /* VoiceController.swift in Sources */,
 				C10000180000000000000001 /* NativeLlamaEngine.swift in Sources */,
 				C10000170000000000000001 /* QwenChatFormatter.swift in Sources */,
 				C10000160000000000000001 /* CLIOptions.swift in Sources */,
@@ -558,6 +564,8 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "Local AI";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Brandon McClain (m4573rn3rd@gmail.com)";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Local AI uses your microphone so you can talk to the AI using voice input.";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Local AI uses on-device Speech Recognition to transcribe your voice into chat prompts.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -584,6 +592,8 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "Local AI";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Brandon McClain (m4573rn3rd@gmail.com)";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Local AI uses your microphone so you can talk to the AI using voice input.";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Local AI uses on-device Speech Recognition to transcribe your voice into chat prompts.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",

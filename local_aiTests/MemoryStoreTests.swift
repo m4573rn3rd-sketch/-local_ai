@@ -176,4 +176,34 @@ final class MemoryStoreTests: XCTestCase {
         XCTAssertEqual(importedMD.messages[2].role, .tool)
         XCTAssertEqual(importedMD.messages[2].toolName, "save_memory")
     }
+
+    @MainActor
+    func testVoiceSpeechSanitizerAndSentenceBuffer() {
+        let raw = """
+        <think>Internal reasoning here.</think>
+        ## Answer
+        **Hello** [Brandon](https://example.com)! Check `main.swift` below:
+        ```swift
+        let x = 42
+        ```
+        - All set.
+        """
+        let cleaned = VoiceController.sanitizeForSpeech(raw)
+        XCTAssertFalse(cleaned.contains("Internal reasoning"))
+        XCTAssertFalse(cleaned.contains("**"))
+        XCTAssertFalse(cleaned.contains("https://example.com"))
+        XCTAssertFalse(cleaned.contains("let x = 42"))
+        XCTAssertTrue(cleaned.contains("Hello Brandon!"))
+        XCTAssertTrue(cleaned.contains("code snippet omitted"))
+        XCTAssertTrue(cleaned.contains("All set."))
+
+        var buffer = SpeechSentenceBuffer()
+        XCTAssertEqual(buffer.append("Hello there, "), [])
+        let first = buffer.append("welcome back! Next ")
+        XCTAssertEqual(first, ["Hello there, welcome back!"])
+        XCTAssertEqual(buffer.append("is ```swift\nlet a = 1"), [])
+        XCTAssertEqual(buffer.append("\n``` done."), [])
+        let tail = buffer.flush()
+        XCTAssertEqual(tail, "Next is (code snippet omitted) done.")
+    }
 }

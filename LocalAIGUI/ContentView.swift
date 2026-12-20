@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ContentView: View {
     @ObservedObject var viewModel: ChatViewModel
+    @ObservedObject var voice: VoiceController
 
     var body: some View {
         VStack(spacing: 0) {
@@ -76,7 +77,7 @@ struct ContentView: View {
             MemoryManagerSheet(viewModel: viewModel)
         }
         .sheet(isPresented: $viewModel.showSettingsSheet) {
-            SettingsSheetView(viewModel: viewModel, downloader: viewModel.downloader)
+            SettingsSheetView(viewModel: viewModel, downloader: viewModel.downloader, voice: voice)
         }
         .sheet(isPresented: $viewModel.showHistorySheet) {
             HistorySheetView(viewModel: viewModel)
@@ -110,7 +111,18 @@ struct ContentView: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer()
-            Text("In-process Metal • Tools \(viewModel.enableTools ? "On" : "Off") • Memory \(viewModel.memoryFiles.count) .md")
+            if voice.isSpeaking {
+                Button {
+                    voice.stopSpeaking()
+                } label: {
+                    Label("Speaking", systemImage: "speaker.wave.2.fill")
+                        .font(.caption2.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .help("Stop spoken response")
+            }
+            Text("In-process Metal • Tools \(viewModel.enableTools ? "On" : "Off") • Memory \(viewModel.memoryFiles.count) .md\(voice.spokenResponsesEnabled ? " • Speech On" : "")\(voice.microphoneEnabled ? " • Mic On" : "")")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
         }
@@ -138,8 +150,10 @@ struct ContentView: View {
                         .padding(.top, 80)
                     } else {
                         ForEach(viewModel.messages) { msg in
-                            MessageBubble(item: msg)
-                                .id(msg.id)
+                            MessageBubble(item: msg, onSpeak: { text in
+                                voice.speakText(text)
+                            })
+                            .id(msg.id)
                         }
                     }
                 }
@@ -161,45 +175,111 @@ struct ContentView: View {
     }
 
     private var inputBar: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            TextField("Message Local AI…", text: $viewModel.inputText, axis: .vertical)
-                .textFieldStyle(.plain)
-                .lineLimit(1...6)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(
-                    RoundedRectangle(cornerRadius: 10)
-                        .fill(Color(nsColor: .controlBackgroundColor))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10)
-                        .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
-                )
-                .onSubmit {
-                    viewModel.sendMessage()
+        VStack(spacing: 6) {
+            if voice.isListening || voice.voiceStatus != nil {
+                HStack(spacing: 8) {
+                    if voice.isListening {
+                        Circle()
+                            .fill(Color.red)
+                            .frame(width: 8, height: 8)
+                        ProgressView(value: Double(voice.audioLevel))
+                            .frame(width: 72)
+                            .tint(.red)
+                    } else {
+                        Image(systemName: "waveform")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(voice.voiceStatus ?? "Listening…")
+                        .font(.caption)
+                        .foregroundStyle(voice.isListening ? .primary : .secondary)
+                        .lineLimit(2)
+                    Spacer()
+                    if voice.isListening {
+                        Button("Stop Mic") {
+                            voice.stopListening()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    } else {
+                        Button {
+                            voice.voiceStatus = nil
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption2)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                    }
                 }
-                .disabled(viewModel.isLoadingModel)
+                .padding(.horizontal, 4)
+            }
 
-            if viewModel.isGenerating {
-                Button(role: .destructive) {
-                    viewModel.stopGenerating()
-                } label: {
-                    Image(systemName: "stop.circle.fill")
-                        .font(.system(size: 24))
+            HStack(alignment: .bottom, spacing: 10) {
+                if voice.microphoneEnabled {
+                    Button {
+                        voice.toggleListening(existingDraft: viewModel.inputText)
+                    } label: {
+                        Image(systemName: voice.isListening ? "mic.circle.fill" : "mic.circle")
+                            .font(.system(size: 24))
+                            .foregroundStyle(voice.isListening ? Color.red : Color.accentColor)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(viewModel.isLoadingModel || viewModel.isGenerating)
+                    .help(voice.isListening ? "Stop listening (⌘L)" : "Talk to Local AI with your microphone (⌘L)")
                 }
-                .buttonStyle(.plain)
-                .help("Stop generating (⌘.)")
-            } else {
-                Button {
-                    viewModel.sendMessage()
-                } label: {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 24))
+
+                TextField(voice.isListening ? "Listening… speak now" : "Message Local AI…", text: $viewModel.inputText, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .lineLimit(1...6)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10)
+                            .fill(Color(nsColor: .controlBackgroundColor))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10)
+                            .stroke(voice.isListening ? Color.red.opacity(0.6) : Color.secondary.opacity(0.25), lineWidth: 1)
+                    )
+                    .onSubmit {
+                        viewModel.sendMessage()
+                    }
+                    .disabled(viewModel.isLoadingModel)
+
+                if voice.isSpeaking {
+                    Button {
+                        voice.stopSpeaking()
+                    } label: {
+                        Image(systemName: "speaker.slash.circle.fill")
+                            .font(.system(size: 22))
+                            .foregroundStyle(Color.orange)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Stop spoken response")
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(canSend ? Color.accentColor : Color.secondary)
-                .disabled(!canSend)
-                .help("Send message")
+
+                if viewModel.isGenerating {
+                    Button(role: .destructive) {
+                        viewModel.stopGenerating()
+                    } label: {
+                        Image(systemName: "stop.circle.fill")
+                            .font(.system(size: 24))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Stop generating (⌘.)")
+                } else {
+                    Button {
+                        viewModel.sendMessage()
+                    } label: {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .font(.system(size: 24))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(canSend ? Color.accentColor : Color.secondary)
+                    .disabled(!canSend)
+                    .help("Send message")
+                }
             }
         }
         .padding(12)
@@ -215,6 +295,7 @@ struct ContentView: View {
 
 private struct MessageBubble: View {
     let item: ChatMessageItem
+    var onSpeak: ((String) -> Void)? = nil
     @State private var showThinking = false
 
     var body: some View {
@@ -261,6 +342,17 @@ private struct MessageBubble: View {
                                     .font(.caption2)
                                     .foregroundStyle(.tertiary)
                                 Spacer()
+                                if let onSpeak, !item.content.isEmpty {
+                                    Button {
+                                        onSpeak(item.content)
+                                    } label: {
+                                        Image(systemName: "speaker.wave.2")
+                                            .font(.caption2)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .foregroundStyle(.secondary)
+                                    .help("Read reply aloud")
+                                }
                                 Button {
                                     NSPasteboard.general.clearContents()
                                     NSPasteboard.general.setString(item.content, forType: .string)
@@ -591,6 +683,7 @@ struct MemoryManagerSheet: View {
 struct SettingsSheetView: View {
     @ObservedObject var viewModel: ChatViewModel
     @ObservedObject var downloader: ModelDownloadManager
+    @ObservedObject var voice: VoiceController
     @Environment(\.dismiss) private var dismiss
 
     @State private var customURLText: String = ""
@@ -641,6 +734,80 @@ struct SettingsSheetView: View {
                             Toggle("Enable Thinking / Reasoning Mode (Qwen3.5)", isOn: $viewModel.enableThinking)
                             Toggle("Enable Local Tool-Calling", isOn: $viewModel.enableTools)
                             Toggle("Auto-approve AI Markdown (.md) Memory Saves", isOn: $viewModel.autoApproveMemory)
+                        }
+                        .padding(6)
+                    }
+
+                    // 2. Voice & Audio (Spoken Responses + Microphone)
+                    GroupBox("Voice & Audio (Spoken Responses & Microphone)") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Toggle("Spoken Responses (Read AI replies aloud)", isOn: $voice.spokenResponsesEnabled)
+
+                            HStack(spacing: 10) {
+                                Text("Voice")
+                                    .font(.subheadline)
+                                    .frame(width: 96, alignment: .leading)
+                                Picker("Voice", selection: $voice.selectedVoiceIdentifier) {
+                                    ForEach(voice.availableVoices) { option in
+                                        Text(option.displayName).tag(option.id)
+                                    }
+                                }
+                                .labelsHidden()
+                                .disabled(!voice.spokenResponsesEnabled)
+
+                                if voice.isSpeaking {
+                                    Button("Stop") {
+                                        voice.stopSpeaking()
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                } else {
+                                    Button("Test Voice") {
+                                        voice.testVoice()
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .disabled(!voice.spokenResponsesEnabled)
+                                }
+                            }
+
+                            HStack(spacing: 10) {
+                                Text("Speech Speed")
+                                    .font(.subheadline)
+                                    .frame(width: 96, alignment: .leading)
+                                Slider(
+                                    value: Binding(
+                                        get: { Double(voice.speechRate) },
+                                        set: { voice.speechRate = Float($0) }
+                                    ),
+                                    in: 0.35...0.65,
+                                    step: 0.02
+                                )
+                                .disabled(!voice.spokenResponsesEnabled)
+                                Text(String(format: "%.2fx", Double(voice.speechRate) / 0.5))
+                                    .font(.caption.monospacedDigit())
+                                    .frame(width: 42, alignment: .trailing)
+                            }
+
+                            Divider().padding(.vertical, 2)
+
+                            Toggle("Enable Microphone (Talk to AI with your voice)", isOn: $voice.microphoneEnabled)
+
+                            Toggle("Prefer On-Device Speech Recognition (Private / Offline)", isOn: $voice.preferOnDeviceRecognition)
+                                .disabled(!voice.microphoneEnabled)
+
+                            Toggle("Auto-Send Message After Speaking Pause", isOn: $voice.autoSendVoice)
+                                .disabled(!voice.microphoneEnabled)
+
+                            if let status = voice.voiceStatus {
+                                Label(status, systemImage: "info.circle")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            } else if voice.microphoneEnabled {
+                                Text("Click the microphone icon in the chat bar (or press ⌘L) to speak. macOS will ask once for Microphone & Speech Recognition permission.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                         .padding(6)
                     }
@@ -1064,9 +1231,21 @@ struct HelpSheetView: View {
                         .padding(6)
                     }
 
+                    GroupBox("Voice Input & Spoken Responses (Settings ⌘,)") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("• Turn Spoken Responses on or off in Settings (⌘,) or the Tools menu to hear replies read aloud using macOS native voices.")
+                            Text("• Turn Enable Microphone on in Settings (⌘,) to show the mic button in the chat bar (or press ⌘L) and talk to the AI using Apple Silicon on-device speech recognition.")
+                            Text("• Enable Auto-Send After Speaking Pause for hands-free voice conversations, or leave it off to edit transcripts before sending.")
+                        }
+                        .font(.callout)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(6)
+                    }
+
                     GroupBox("Keyboard Shortcuts") {
                         Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 6) {
-                            ShortcutRow(keys: "⌘ ,", desc: "Open Settings & Model Downloads")
+                            ShortcutRow(keys: "⌘ ,", desc: "Open Settings, Voice & Model Downloads")
+                            ShortcutRow(keys: "⌘ L", desc: "Start / Stop Microphone Voice Input")
                             ShortcutRow(keys: "⌘ M", desc: "Open Markdown (.md) Memory Manager")
                             ShortcutRow(keys: "⌘ Y", desc: "Open Conversation & Tool History")
                             ShortcutRow(keys: "⌘ I", desc: "Import Conversation (.md / .json)")

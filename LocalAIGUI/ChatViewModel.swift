@@ -54,6 +54,7 @@ final class ChatViewModel: ObservableObject {
 
     let memoryStore: MemoryStore
     let historyStore: ChatHistoryStore
+    let voice = VoiceController()
     let modelsDir = expandPath("~/Downloads/source/llm_modles")
     lazy var downloader: ModelDownloadManager = {
         let mgr = ModelDownloadManager(modelsDir: modelsDir)
@@ -77,6 +78,14 @@ final class ChatViewModel: ObservableObject {
     ) {
         self.memoryStore = memoryStore
         self.historyStore = historyStore
+        voice.onTranscriptUpdate = { [weak self] transcript in
+            self?.inputText = transcript
+        }
+        voice.onAutoSend = { [weak self] transcript in
+            guard let self else { return }
+            self.inputText = transcript
+            self.sendMessage()
+        }
         refreshMemoryFiles()
         refreshHistory()
         apiMessages = [ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: enableTools, memoryStore: memoryStore)]
@@ -318,6 +327,7 @@ final class ChatViewModel: ObservableObject {
     }
 
     func shutdownForTermination() {
+        voice.shutdown()
         stopGenerating()
         let old = engine
         engine = nil
@@ -374,6 +384,7 @@ final class ChatViewModel: ObservableObject {
     }
 
     func stopGenerating() {
+        voice.stopSpeaking()
         activeTask?.cancel()
         activeTask = nil
         isGenerating = false
@@ -408,6 +419,8 @@ final class ChatViewModel: ObservableObject {
             return
         }
 
+        voice.stopListening()
+        voice.beginStreamingSpeech()
         inputText = ""
         messages.append(ChatMessageItem(role: .user, content: trimmed))
         refreshSystemMessage()
@@ -448,6 +461,7 @@ final class ChatViewModel: ObservableObject {
                     Task { @MainActor in
                         guard let self, let idx = self.messages.firstIndex(where: { $0.id == assistantID }) else { return }
                         self.messages[idx].content += chunk
+                        self.voice.enqueueStreamingChunk(chunk)
                     }
                 }
             )
@@ -472,6 +486,7 @@ final class ChatViewModel: ObservableObject {
                 }
 
                 if res.interrupted {
+                    voice.stopSpeaking()
                     if !res.content.isEmpty {
                         apiMessages.append(["role": "assistant", "content": res.content])
                     }
@@ -479,6 +494,7 @@ final class ChatViewModel: ObservableObject {
                 }
 
                 if res.toolCalls.isEmpty {
+                    voice.flushStreamingSpeech()
                     if !res.content.isEmpty {
                         apiMessages.append(["role": "assistant", "content": res.content])
                     }

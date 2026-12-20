@@ -27,7 +27,7 @@ struct LocalAIGUIApp: App {
 
     var body: some Scene {
         WindowGroup("Local AI") {
-            ContentView(viewModel: viewModel)
+            ContentView(viewModel: viewModel, voice: viewModel.voice)
                 .frame(minWidth: 680, minHeight: 480)
                 .onAppear {
                     let vm = viewModel
@@ -127,6 +127,30 @@ struct LocalAIGUIApp: App {
                 Toggle("Enable Local Tool-Calling", isOn: $viewModel.enableTools)
                 Toggle("Enable Thinking / Reasoning Mode", isOn: $viewModel.enableThinking)
                 Toggle("Auto-Approve Markdown Memory Saves", isOn: $viewModel.autoApproveMemory)
+
+                Divider()
+
+                Toggle("Spoken Responses (Text-to-Speech)", isOn: Binding(
+                    get: { viewModel.voice.spokenResponsesEnabled },
+                    set: { viewModel.voice.spokenResponsesEnabled = $0 }
+                ))
+                Toggle("Voice Input (Microphone)", isOn: Binding(
+                    get: { viewModel.voice.microphoneEnabled },
+                    set: { viewModel.voice.microphoneEnabled = $0 }
+                ))
+
+                Button("Toggle Microphone Listening") {
+                    viewModel.voice.toggleListening(existingDraft: viewModel.inputText)
+                }
+                .keyboardShortcut("l", modifiers: .command)
+                .disabled(!viewModel.voice.microphoneEnabled || viewModel.isLoadingModel)
+
+                Button("Stop Speaking") {
+                    viewModel.voice.stopSpeaking()
+                }
+                .disabled(!viewModel.voice.isSpeaking)
+
+                Divider()
 
                 Button("Reset Session Tool Approvals") {
                     viewModel.resetSessionToolApprovals()
