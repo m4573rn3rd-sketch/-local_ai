@@ -25,7 +25,9 @@ packageTargets.append(
         path: "Frameworks/llama.xcframework"
     )
 )
-let executableLinkerSettings: [LinkerSetting] = []
+let executableLinkerSettings: [LinkerSetting] = [
+    .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path", "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])
+]
 let executableSwiftSettings: [SwiftSetting] = []
 #endif
 
