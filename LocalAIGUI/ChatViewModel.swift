@@ -57,6 +57,8 @@ struct ChatMessageItem: Identifiable {
     var thinking: String = ""
     var stats: String = ""
     var toolName: String?
+    var modelLabel: String? = nil
+    var contextContent: String? = nil
     var attachmentLabels: [String] = []
 }
 
@@ -408,10 +410,12 @@ final class ChatViewModel: ObservableObject {
             switch selection {
             case .external:
                 self.isLoadingModel = false
+                self.rebuildAPIMessagesFromUI()
                 self.refreshExternalAPIStatus()
 
             case .mcp(let serverID):
                 self.isLoadingModel = false
+                self.rebuildAPIMessagesFromUI()
                 self.refreshMCPStatus()
                 Task { @MainActor in
                     _ = await self.mcpStore.testConnection(for: serverID)
@@ -450,7 +454,9 @@ final class ChatViewModel: ObservableObject {
                     self.loadedContextSize = chosenCtx
                     self.loadedModelDesc = desc
                     self.isLoadingModel = false
-                    self.modelStatus = "\(url.lastPathComponent) (\(desc), ctx \(chosenCtx)) — Metal ready"
+                    self.rebuildAPIMessagesFromUI()
+                    let ctxNote = self.messages.isEmpty ? "" : " • \(self.contextTurnCount) msg context kept"
+                    self.modelStatus = "\(url.lastPathComponent) (\(desc), ctx \(chosenCtx)) — Metal ready\(ctxNote)"
                 } catch {
                     guard switchID == self.modelSwitchGeneration else { return }
                     self.isLoadingModel = false
@@ -593,7 +599,9 @@ final class ChatViewModel: ObservableObject {
                 content: m.content,
                 thinking: m.thinking,
                 stats: m.stats,
-                toolName: m.toolName
+                toolName: m.toolName,
+                modelLabel: m.modelLabel,
+                contextContent: m.contextContent
             )
         }
         guard !persisted.isEmpty else { return }
@@ -634,7 +642,9 @@ final class ChatViewModel: ObservableObject {
                 content: pm.content,
                 thinking: pm.thinking,
                 stats: Self.stripANSI(pm.stats),
-                toolName: pm.toolName
+                toolName: pm.toolName,
+                modelLabel: pm.modelLabel,
+                contextContent: pm.contextContent
             )
         }
         rebuildAPIMessagesFromUI()
@@ -670,23 +680,36 @@ final class ChatViewModel: ObservableObject {
         approvedTools.removeAll()
     }
 
+    var contextTurnCount: Int {
+        messages.filter { $0.role == .user || ($0.role == .assistant && !$0.content.isEmpty) }.count
+    }
+
     private func rebuildAPIMessagesFromUI() {
-        var rebuilt: [[String: Any]] = [
-            ConversationStore.buildSystemMessage(base: baseSystemPrompt, toolsEnabled: enableTools, memoryStore: memoryStore)
-        ]
-        for msg in messages {
-            switch msg.role {
-            case .user:
-                rebuilt.append(["role": "user", "content": msg.content])
-            case .assistant:
-                if !msg.content.isEmpty {
-                    rebuilt.append(["role": "assistant", "content": msg.content])
-                }
-            case .tool, .error:
-                break
+        let sys = ConversationStore.buildSystemMessage(
+            base: baseSystemPrompt,
+            toolsEnabled: enableTools,
+            memoryStore: memoryStore
+        )
+        let persisted = messages.map { m -> PersistedChatMessage in
+            let role: PersistedChatMessage.Role
+            switch m.role {
+            case .user: role = .user
+            case .assistant: role = .assistant
+            case .tool: role = .tool
+            case .error: role = .error
             }
+            return PersistedChatMessage(
+                id: m.id,
+                role: role,
+                content: m.content,
+                thinking: m.thinking,
+                stats: m.stats,
+                toolName: m.toolName,
+                modelLabel: m.modelLabel,
+                contextContent: m.contextContent
+            )
         }
-        apiMessages = rebuilt
+        apiMessages = CrossModelContextBuilder.buildAPIMessages(systemMessage: sys, messages: persisted)
     }
 
     func importConversationPanel() {
@@ -974,17 +997,19 @@ final class ChatViewModel: ObservableObject {
         let displayBody = trimmed.isEmpty
             ? "Sent \(attachments.count) attached \(attachments.count == 1 ? "file" : "files")."
             : trimmed
-        messages.append(ChatMessageItem(
-            role: .user,
-            content: displayBody,
-            attachmentLabels: attachments.map(\.summaryChip)
-        ))
-        refreshSystemMessage()
         let userPayload = ChatAttachment.composeUserMessagePayload(
             userText: trimmed,
             attachments: attachments,
             isCloud: chosenProvider != nil
         )
+        let composedText = userPayload["content"] as? String
+        messages.append(ChatMessageItem(
+            role: .user,
+            content: displayBody,
+            contextContent: (composedText != displayBody) ? composedText : nil,
+            attachmentLabels: attachments.map(\.summaryChip)
+        ))
+        refreshSystemMessage()
         apiMessages.append(userPayload)
         isGenerating = true
 
@@ -1015,7 +1040,11 @@ final class ChatViewModel: ObservableObject {
         for _ in 0..<LocalTools.maxToolRounds {
             if Task.isCancelled { return }
 
-            let assistantItem = ChatMessageItem(role: .assistant, content: "")
+            let assistantItem = ChatMessageItem(
+                role: .assistant,
+                content: "",
+                modelLabel: activeModelDisplayName
+            )
             let assistantID = assistantItem.id
             messages.append(assistantItem)
 
@@ -1228,7 +1257,8 @@ final class ChatViewModel: ObservableObject {
                             refreshMemoryFiles()
                             refreshSystemMessage()
                         }
-                        messages.append(ChatMessageItem(role: .tool, content: summary, toolName: tc.name))
+                        let toolContext = "\(summary) | output: \(String(resultStr.prefix(800)))"
+                        messages.append(ChatMessageItem(role: .tool, content: summary, toolName: tc.name, contextContent: toolContext))
                         apiMessages.append([
                             "role": "tool",
                             "tool_call_id": tc.id,

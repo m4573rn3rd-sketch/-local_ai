@@ -633,4 +633,40 @@ final class MemoryStoreTests: XCTestCase {
         let out = try await MCPClient.callTool(server: clientCfg, name: "memory_read", arguments: [:])
         XCTAssertTrue(out.contains("Built-in Swift MCP works"))
     }
+
+    func testCrossModelContextBuilderPreservesAttachmentsAndToolsWithAlternatingRoles() throws {
+        let sys: [String: Any] = ["role": "system", "content": "Be helpful."]
+        let history: [PersistedChatMessage] = [
+            PersistedChatMessage(
+                role: .user,
+                content: "Review app.py",
+                contextContent: "Review app.py\n\n[Attached file: app.py]\nfrom flask import Flask"
+            ),
+            PersistedChatMessage(
+                role: .tool,
+                content: "wrote 156 chars to ~/test_oo1/app.py",
+                toolName: "write_file",
+                contextContent: "wrote 156 chars | {\"ok\":true}"
+            ),
+            PersistedChatMessage(
+                role: .assistant,
+                content: "I created app.py.",
+                modelLabel: "Qwen3.5-4B-Q4_K_M.gguf"
+            ),
+            PersistedChatMessage(role: .error, content: "Temporary network error"),
+            PersistedChatMessage(role: .user, content: "Now add a /health route")
+        ]
+
+        let rebuilt = CrossModelContextBuilder.buildAPIMessages(systemMessage: sys, messages: history)
+        XCTAssertEqual(rebuilt.count, 4)
+        XCTAssertEqual(rebuilt[0]["role"] as? String, "system")
+        XCTAssertEqual(rebuilt[1]["role"] as? String, "user")
+        XCTAssertTrue((rebuilt[1]["content"] as? String)?.contains("from flask import Flask") == true)
+        XCTAssertEqual(rebuilt[2]["role"] as? String, "assistant")
+        let asstText = try XCTUnwrap(rebuilt[2]["content"] as? String)
+        XCTAssertTrue(asstText.contains("[Previous tool call — write_file:"))
+        XCTAssertTrue(asstText.contains("I created app.py."))
+        XCTAssertEqual(rebuilt[3]["role"] as? String, "user")
+        XCTAssertEqual(rebuilt[3]["content"] as? String, "Now add a /health route")
+    }
 }

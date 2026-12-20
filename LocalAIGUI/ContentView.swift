@@ -320,7 +320,7 @@ struct ContentView: View {
                 .controlSize(.mini)
                 .help("Stop spoken response")
             }
-            Text("\(viewModel.isUsingMCPServer ? "External MCP" : (viewModel.isUsingExternalAPI ? "Cloud API" : "In-process Metal")) • Local \(TokenUsageLedger.formatCount(viewModel.tokenUsage.local.totalTokens)) tok • Cloud \(TokenUsageLedger.formatCount(viewModel.tokenUsage.cloudTotal.totalTokens)) tok • Memory \(viewModel.memoryFiles.count) .md\(voice.spokenResponsesEnabled ? " • Speech On" : "")\(voice.microphoneEnabled ? " • Mic On" : "")")
+            Text("\(viewModel.isUsingMCPServer ? "External MCP" : (viewModel.isUsingExternalAPI ? "Cloud API" : "In-process Metal"))\(viewModel.contextTurnCount > 0 ? " • Shared Context: \(viewModel.contextTurnCount) msgs" : "") • Local \(TokenUsageLedger.formatCount(viewModel.tokenUsage.local.totalTokens)) tok • Cloud \(TokenUsageLedger.formatCount(viewModel.tokenUsage.cloudTotal.totalTokens)) tok • Memory \(viewModel.memoryFiles.count) .md\(voice.spokenResponsesEnabled ? " • Speech On" : "")\(voice.microphoneEnabled ? " • Mic On" : "")")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
         }
@@ -578,6 +578,19 @@ private struct MessageBubble: View {
 
                 case .assistant:
                     VStack(alignment: .leading, spacing: 6) {
+                        if let label = item.modelLabel, !label.isEmpty {
+                            HStack(spacing: 4) {
+                                Image(systemName: label.hasPrefix("MCP ") ? "server.rack" : (label.contains(":") ? "cloud" : "cpu"))
+                                    .font(.caption2)
+                                Text(label)
+                                    .font(.caption2.weight(.medium))
+                            }
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.secondary.opacity(0.10))
+                            .clipShape(Capsule())
+                        }
                         if !item.thinking.isEmpty {
                             DisclosureGroup("Thinking", isExpanded: $showThinking) {
                                 Text(item.thinking)
