@@ -117,6 +117,7 @@
 		C20000130000000000000001 /* GGUFTrainer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GGUFTrainer.swift; sourceTree = "<group>"; };
 		C20000140000000000000001 /* LLMTrainerWindowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LLMTrainerWindowView.swift; sourceTree = "<group>"; };
 		C20000040000000000000001 /* LocalAIGUI.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = LocalAIGUI.entitlements; sourceTree = "<group>"; };
+		C20000150000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		C20000050000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		C20000060000000000000001 /* AppIcon.xcf */ = {isa = PBXFileReference; lastKnownFileType = file; path = AppIcon.xcf; sourceTree = "<group>"; };
 		F20000010000000000000001 /* llama.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = llama.xcframework; path = Frameworks/llama.xcframework; sourceTree = "<group>"; };
@@ -218,6 +219,7 @@
 				C20000050000000000000001 /* Assets.xcassets */,
 				C20000060000000000000001 /* AppIcon.xcf */,
 				C20000040000000000000001 /* LocalAIGUI.entitlements */,
+				C20000150000000000000001 /* Info.plist */,
 			);
 			path = LocalAIGUI;
 			sourceTree = "<group>";
@@ -589,6 +591,7 @@
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_HARDENED_RUNTIME = NO;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = LocalAIGUI/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Local AI";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Brandon McClain (m4573rn3rd@gmail.com)";
@@ -617,6 +620,7 @@
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_HARDENED_RUNTIME = NO;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = LocalAIGUI/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Local AI";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Brandon McClain (m4573rn3rd@gmail.com)";

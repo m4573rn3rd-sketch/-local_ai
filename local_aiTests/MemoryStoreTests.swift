@@ -547,6 +547,15 @@ final class MemoryStoreTests: XCTestCase {
         XCTAssertEqual(rpc["jsonrpc"] as? String, "2.0")
         XCTAssertEqual(rpc["method"] as? String, "tools/list")
 
+        XCTAssertTrue(MCPClient.isLocalNetworkHost("192.168.1.205"))
+        XCTAssertTrue(MCPClient.isLocalNetworkHost("parvus.local"))
+        XCTAssertFalse(MCPClient.isLocalNetworkHost("api.openai.com"))
+
+        let blocked = NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet, userInfo: [NSLocalizedDescriptionKey: "The Internet connection appears to be offline."])
+        let friendly = MCPClient.friendlyNetworkError(blocked, url: ep1.mcpURL)
+        XCTAssertTrue(friendly.localizedDescription.contains("Local Network"))
+        XCTAssertTrue(friendly.localizedDescription.contains("192.168.1.205"))
+
         reloaded.deleteServer(id: added.id)
         XCTAssertTrue(reloaded.servers.isEmpty)
     }

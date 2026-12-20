@@ -150,6 +150,43 @@ enum MCPClient {
         }
     }
 
+    static func isLocalNetworkHost(_ host: String?) -> Bool {
+        guard let h = host?.lowercased(), !h.isEmpty else { return false }
+        if h == "localhost" || h == "127.0.0.1" || h == "::1" || h.hasSuffix(".local") {
+            return true
+        }
+        if h.hasPrefix("192.168.") || h.hasPrefix("10.") {
+            return true
+        }
+        if h.hasPrefix("172.") {
+            let parts = h.split(separator: ".")
+            if parts.count >= 2, let second = Int(parts[1]), (16...31).contains(second) {
+                return true
+            }
+        }
+        return false
+    }
+
+    static func friendlyNetworkError(_ error: Error, url: URL) -> Error {
+        let nsErr = error as NSError
+        let desc = "\(nsErr) \(nsErr.userInfo)"
+        let isLocalDenied =
+            desc.contains("Local network prohibited")
+            || (nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorNotConnectedToInternet && isLocalNetworkHost(url.host))
+        if isLocalDenied {
+            let host = url.host ?? url.absoluteString
+            return NSError(
+                domain: "MCPClient",
+                code: NSURLErrorNotConnectedToInternet,
+                userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "macOS blocked Local Network access to \(host). Open System Settings → Privacy & Security → Local Network, enable \"Local AI\", and try again."
+                ]
+            )
+        }
+        return error
+    }
+
     static func buildJSONRPCRequest(id: Int, method: String, params: [String: Any] = [:]) -> [String: Any] {
         [
             "jsonrpc": "2.0",
@@ -240,12 +277,13 @@ enum MCPClient {
                 checkedAt: Date()
             )
         } catch {
+            let friendly = friendlyNetworkError(error, url: endpoints.mcpURL)
             return MCPServerStatus(
                 isOnline: false,
                 serverInfo: server.name,
                 discoveredModels: [],
                 discoveredTools: [],
-                errorMessage: error.localizedDescription,
+                errorMessage: friendly.localizedDescription,
                 checkedAt: Date()
             )
         }
@@ -328,7 +366,13 @@ enum MCPClient {
         }
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
-        let (bytes, response) = try await URLSession.shared.bytes(for: req)
+        let bytes: URLSession.AsyncBytes
+        let response: URLResponse
+        do {
+            (bytes, response) = try await URLSession.shared.bytes(for: req)
+        } catch {
+            throw friendlyNetworkError(error, url: chatURL)
+        }
         if let http = response as? HTTPURLResponse, http.statusCode == 404 || http.statusCode == 405 {
             // Fallback: standard MCP JSON-RPC `sampling/createMessage`
             return try await generateViaMCPSampling(
@@ -505,7 +549,13 @@ enum MCPClient {
         }
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
-        let (data, response) = try await URLSession.shared.data(for: req)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: req)
+        } catch {
+            throw friendlyNetworkError(error, url: url)
+        }
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             let body = String(data: data, encoding: .utf8) ?? "HTTP \(http.statusCode)"
             throw NSError(domain: "MCPClient", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "MCP HTTP \(http.statusCode): \(body)"])
