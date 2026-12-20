@@ -218,21 +218,36 @@ struct MediaManagerWindowView: View {
                         Button {
                             media.generateFromUI()
                         } label: {
-                            HStack(spacing: 6) {
-                                if media.isGenerating {
+                            if media.isGenerating {
+                                HStack(spacing: 6) {
                                     ProgressView().controlSize(.small)
-                                    Text("Generating…")
-                                } else {
+                                    Text("Creating image…")
+                                }
+                                .frame(maxWidth: .infinity)
+                            } else {
+                                HStack(spacing: 6) {
                                     Image(systemName: "wand.and.stars")
                                     Text("Generate Image")
                                 }
+                                .frame(maxWidth: .infinity)
                             }
-                            .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
                         .disabled(media.isGenerating || media.promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-                        if !media.statusMessage.isEmpty {
+                        if media.isGenerating, let startedAt = media.generationStartedAt {
+                            TimelineView(.periodic(from: startedAt, by: 1.0)) { ctx in
+                                let elapsed = max(0, ctx.date.timeIntervalSince(startedAt))
+                                let total = max(1.0, media.generationEstimatedSeconds)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    ProgressView(value: min(0.95, elapsed / total), total: 1.0)
+                                        .progressViewStyle(.linear)
+                                    Text(AIImageGenerator.formatETA(elapsed: elapsed, estimatedTotal: total))
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        } else if !media.statusMessage.isEmpty {
                             Text(media.statusMessage)
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
