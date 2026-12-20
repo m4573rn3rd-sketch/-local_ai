@@ -4,6 +4,7 @@ import SwiftUI
 struct ContentView: View {
     @ObservedObject var viewModel: ChatViewModel
     @ObservedObject var voice: VoiceController
+    @ObservedObject var externalAPIs: ExternalAPISettingsStore
 
     var body: some View {
         VStack(spacing: 0) {
@@ -15,18 +16,27 @@ struct ContentView: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .automatic) {
-                Picker("Model", selection: Binding(
-                    get: { viewModel.selectedModelURL },
-                    set: { newURL in
-                        viewModel.selectedModelURL = newURL
-                        if let newURL { viewModel.loadModel(url: newURL) }
+                Picker("Model", selection: Binding<ModelSelection?>(
+                    get: { viewModel.activeSelection },
+                    set: { newSel in
+                        if let newSel { viewModel.selectModel(newSel) }
                     }
                 )) {
-                    ForEach(viewModel.availableModels, id: \.self) { url in
-                        Text(url.lastPathComponent).tag(Optional(url))
+                    Section("Local Models (Apple Silicon Metal)") {
+                        ForEach(viewModel.availableModels, id: \.self) { url in
+                            Text(url.lastPathComponent)
+                                .tag(Optional(ModelSelection.local(url)))
+                        }
+                    }
+                    Section("External APIs (Cloud)") {
+                        ForEach(ExternalAPIProvider.allCases) { provider in
+                            let keyNote = externalAPIs.hasKey(for: provider) ? "" : " (Add Key)"
+                            Text("\(provider.displayName) — \(externalAPIs.modelName(for: provider))\(keyNote)")
+                                .tag(Optional(ModelSelection.external(provider)))
+                        }
                     }
                 }
-                .frame(maxWidth: 230)
+                .frame(maxWidth: 260)
                 .disabled(viewModel.isGenerating || viewModel.isLoadingModel)
 
                 Button {
@@ -77,7 +87,12 @@ struct ContentView: View {
             MemoryManagerSheet(viewModel: viewModel)
         }
         .sheet(isPresented: $viewModel.showSettingsSheet) {
-            SettingsSheetView(viewModel: viewModel, downloader: viewModel.downloader, voice: voice)
+            SettingsSheetView(
+                viewModel: viewModel,
+                downloader: viewModel.downloader,
+                voice: voice,
+                externalAPIs: externalAPIs
+            )
         }
         .sheet(isPresented: $viewModel.showHistorySheet) {
             HistorySheetView(viewModel: viewModel)
@@ -122,7 +137,7 @@ struct ContentView: View {
                 .controlSize(.mini)
                 .help("Stop spoken response")
             }
-            Text("In-process Metal • Tools \(viewModel.enableTools ? "On" : "Off") • Memory \(viewModel.memoryFiles.count) .md\(voice.spokenResponsesEnabled ? " • Speech On" : "")\(voice.microphoneEnabled ? " • Mic On" : "")")
+            Text("\(viewModel.isUsingExternalAPI ? "Cloud API" : "In-process Metal") • Tools \(viewModel.enableTools ? "On" : "Off") • Memory \(viewModel.memoryFiles.count) .md\(voice.spokenResponsesEnabled ? " • Speech On" : "")\(voice.microphoneEnabled ? " • Mic On" : "")")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
         }
@@ -684,10 +699,12 @@ struct SettingsSheetView: View {
     @ObservedObject var viewModel: ChatViewModel
     @ObservedObject var downloader: ModelDownloadManager
     @ObservedObject var voice: VoiceController
+    @ObservedObject var externalAPIs: ExternalAPISettingsStore
     @Environment(\.dismiss) private var dismiss
 
     @State private var customURLText: String = ""
     @State private var statusMessage: String = ""
+    @State private var apiStatusMessage: String = ""
 
     var body: some View {
         VStack(spacing: 0) {
@@ -812,7 +829,89 @@ struct SettingsSheetView: View {
                         .padding(6)
                     }
 
-                    // 2. Curated Model Catalog Downloader
+                    // 3. External APIs (Gemini, ChatGPT, Claude)
+                    GroupBox("External APIs (Google Gemini, OpenAI ChatGPT, Anthropic Claude)") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Keys are saved privately on your Mac (0600 in ~/Library/Application Support/LocalAI/api_keys.json) and never uploaded to Git. Select any provider from the top Model dropdown to chat using its API.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+
+                            if !apiStatusMessage.isEmpty {
+                                Label(apiStatusMessage, systemImage: "checkmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.green)
+                            }
+
+                            ExternalAPIProviderRow(
+                                provider: .gemini,
+                                apiKey: $externalAPIs.geminiKey,
+                                modelName: $externalAPIs.geminiModel,
+                                isActive: viewModel.activeSelection == .external(.gemini),
+                                onSave: {
+                                    externalAPIs.save()
+                                    viewModel.refreshExternalAPIStatus()
+                                    apiStatusMessage = "Saved Google Gemini API settings."
+                                },
+                                onUse: {
+                                    externalAPIs.save()
+                                    viewModel.selectModel(.external(.gemini))
+                                    apiStatusMessage = "Switched to Google Gemini (\(externalAPIs.modelName(for: .gemini)))."
+                                },
+                                onClear: {
+                                    externalAPIs.clearKey(for: .gemini)
+                                    viewModel.refreshExternalAPIStatus()
+                                    apiStatusMessage = "Cleared Google Gemini API key."
+                                }
+                            )
+
+                            ExternalAPIProviderRow(
+                                provider: .openai,
+                                apiKey: $externalAPIs.openaiKey,
+                                modelName: $externalAPIs.openaiModel,
+                                isActive: viewModel.activeSelection == .external(.openai),
+                                onSave: {
+                                    externalAPIs.save()
+                                    viewModel.refreshExternalAPIStatus()
+                                    apiStatusMessage = "Saved OpenAI ChatGPT API settings."
+                                },
+                                onUse: {
+                                    externalAPIs.save()
+                                    viewModel.selectModel(.external(.openai))
+                                    apiStatusMessage = "Switched to OpenAI ChatGPT (\(externalAPIs.modelName(for: .openai)))."
+                                },
+                                onClear: {
+                                    externalAPIs.clearKey(for: .openai)
+                                    viewModel.refreshExternalAPIStatus()
+                                    apiStatusMessage = "Cleared OpenAI ChatGPT API key."
+                                }
+                            )
+
+                            ExternalAPIProviderRow(
+                                provider: .claude,
+                                apiKey: $externalAPIs.claudeKey,
+                                modelName: $externalAPIs.claudeModel,
+                                isActive: viewModel.activeSelection == .external(.claude),
+                                onSave: {
+                                    externalAPIs.save()
+                                    viewModel.refreshExternalAPIStatus()
+                                    apiStatusMessage = "Saved Anthropic Claude API settings."
+                                },
+                                onUse: {
+                                    externalAPIs.save()
+                                    viewModel.selectModel(.external(.claude))
+                                    apiStatusMessage = "Switched to Anthropic Claude (\(externalAPIs.modelName(for: .claude)))."
+                                },
+                                onClear: {
+                                    externalAPIs.clearKey(for: .claude)
+                                    viewModel.refreshExternalAPIStatus()
+                                    apiStatusMessage = "Cleared Anthropic Claude API key."
+                                }
+                            )
+                        }
+                        .padding(6)
+                    }
+
+                    // 4. Curated Model Catalog Downloader
                     GroupBox("Download GGUF Models (Saved to ~/Downloads/source/llm_modles)") {
                         VStack(alignment: .leading, spacing: 10) {
                             if let err = downloader.lastError {
@@ -884,13 +983,129 @@ struct SettingsSheetView: View {
                 .padding(16)
             }
         }
-        .frame(width: 680, height: 580)
+        .frame(width: 700, height: 640)
+        .onDisappear {
+            externalAPIs.save()
+            viewModel.refreshExternalAPIStatus()
+        }
         .onChange(of: downloader.lastCompletedFilename) {
             if let done = downloader.lastCompletedFilename {
                 statusMessage = "Downloaded \(done) — ready to use!"
                 viewModel.refreshModels()
             }
         }
+    }
+}
+
+private struct ExternalAPIProviderRow: View {
+    let provider: ExternalAPIProvider
+    @Binding var apiKey: String
+    @Binding var modelName: String
+    let isActive: Bool
+    let onSave: () -> Void
+    let onUse: () -> Void
+    let onClear: () -> Void
+    @State private var revealKey = false
+
+    private var hasKey: Bool {
+        !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(provider.displayName)
+                    .font(.subheadline.weight(.semibold))
+                Text(hasKey ? "Key Saved" : "No Key")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(hasKey ? .green : .secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background((hasKey ? Color.green : Color.secondary).opacity(0.15))
+                    .clipShape(Capsule())
+                if isActive {
+                    Text("Active")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.blue)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Color.blue.opacity(0.15))
+                        .clipShape(Capsule())
+                }
+                Spacer()
+                if hasKey && !isActive {
+                    Button("Use \(provider.shortName)", action: onUse)
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                }
+            }
+
+            HStack(spacing: 8) {
+                Text("API Key")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 52, alignment: .leading)
+
+                Group {
+                    if revealKey {
+                        TextField(provider.keyPlaceholder, text: $apiKey)
+                    } else {
+                        SecureField(provider.keyPlaceholder, text: $apiKey)
+                    }
+                }
+                .textFieldStyle(.roundedBorder)
+                .font(.caption.monospaced())
+                .onSubmit { onSave() }
+
+                Button {
+                    revealKey.toggle()
+                } label: {
+                    Image(systemName: revealKey ? "eye.slash" : "eye")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help(revealKey ? "Hide API key" : "Show API key")
+
+                Button("Save", action: onSave)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                if hasKey {
+                    Button(role: .destructive, action: onClear) {
+                        Image(systemName: "trash")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Clear \(provider.shortName) API key")
+                }
+            }
+
+            HStack(spacing: 8) {
+                Text("Model")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 52, alignment: .leading)
+
+                TextField(provider.defaultModel, text: $modelName)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.caption.monospaced())
+                    .onSubmit { onSave() }
+
+                Menu("Presets") {
+                    ForEach(provider.suggestedModels, id: \.self) { preset in
+                        Button(preset) {
+                            modelName = preset
+                            onSave()
+                        }
+                    }
+                }
+                .controlSize(.small)
+                .frame(width: 82)
+            }
+        }
+        .padding(10)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -1197,11 +1412,12 @@ struct HelpSheetView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    GroupBox("Models & Downloads (Settings ⌘,)") {
+                    GroupBox("Models, External APIs & Downloads (Settings ⌘,)") {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("• Switch between downloaded .gguf models anytime from the top toolbar picker or File → Open GGUF Model (⌘O).")
+                            Text("• Switch between local Apple Silicon .gguf models and External APIs (Google Gemini, OpenAI ChatGPT, Anthropic Claude) directly from the top Model dropdown.")
+                            Text("• Add your Gemini, ChatGPT, or Claude API keys in Settings (⌘,) → External APIs. Keys are stored privately on your Mac and never committed to Git.")
                             Text("• Open File → Settings & Models (⌘,) to download Qwen 3.5, Microsoft Phi-4-mini, Google Gemma 3n (E2B / E4B), Gemma 3, Llama 3.2, or any custom Hugging Face .gguf URL.")
-                            Text("• Local AI automatically detects each model's native chat template (Qwen/ChatML, Gemma, Phi-4, Llama 3) and adjusts context size safely for 8 GB unified-memory Macs.")
+                            Text("• Local AI automatically detects each local model's native chat template (Qwen/ChatML, Gemma, Phi-4, Llama 3) and adjusts context size safely for 8 GB unified-memory Macs.")
                         }
                         .font(.callout)
                         .frame(maxWidth: .infinity, alignment: .leading)

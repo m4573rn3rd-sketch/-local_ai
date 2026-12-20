@@ -206,4 +206,95 @@ final class MemoryStoreTests: XCTestCase {
         let tail = buffer.flush()
         XCTAssertEqual(tail, "Next is (code snippet omitted) done.")
     }
+
+    @MainActor
+    func testExternalAPISettingsAndPayloadBuilders() throws {
+        let keyURL = tempDir.appendingPathComponent("api_keys.json")
+        let apiStore = ExternalAPISettingsStore(storageURL: keyURL)
+        apiStore.geminiKey = "AIza-test-key"
+        apiStore.openaiKey = "sk-test-key"
+        apiStore.claudeKey = "sk-ant-test-key"
+        apiStore.geminiModel = "gemini-2.5-pro"
+        apiStore.save()
+
+        // Verify persistence & 0600 owner-only permissions
+        let attrs = try FileManager.default.attributesOfItem(atPath: keyURL.path)
+        XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+
+        let reloaded = ExternalAPISettingsStore(storageURL: keyURL)
+        XCTAssertEqual(reloaded.apiKey(for: .gemini), "AIza-test-key")
+        XCTAssertEqual(reloaded.apiKey(for: .openai), "sk-test-key")
+        XCTAssertEqual(reloaded.apiKey(for: .claude), "sk-ant-test-key")
+        XCTAssertEqual(reloaded.modelName(for: .gemini), "gemini-2.5-pro")
+
+        reloaded.clearKey(for: .openai)
+        XCTAssertFalse(reloaded.hasKey(for: .openai))
+
+        let sampleMessages: [[String: Any]] = [
+            ["role": "system", "content": "Be concise."],
+            ["role": "user", "content": "List files."],
+            [
+                "role": "assistant",
+                "content": NSNull(),
+                "tool_calls": [[
+                    "id": "call_1",
+                    "type": "function",
+                    "function": ["name": "list_dir", "arguments": "{\"path\":\".\"}"]
+                ]]
+            ],
+            ["role": "tool", "tool_call_id": "call_1", "content": "{\"entries\":[\"a.txt\"]}"]
+        ]
+
+        // OpenAI payload (standard & reasoning model)
+        let oai = ExternalAPIClient.buildOpenAIPayload(
+            model: "gpt-4o-mini",
+            messages: sampleMessages,
+            tools: LocalTools.schema,
+            temperature: 0.7,
+            maxTokens: 1024
+        )
+        XCTAssertEqual(oai["model"] as? String, "gpt-4o-mini")
+        XCTAssertEqual(oai["stream"] as? Bool, true)
+        XCTAssertEqual(oai["max_tokens"] as? Int, 1024)
+        XCTAssertNotNil(oai["tools"])
+
+        let o4 = ExternalAPIClient.buildOpenAIPayload(
+            model: "o4-mini",
+            messages: sampleMessages,
+            tools: nil,
+            temperature: 0.7,
+            maxTokens: 1024
+        )
+        XCTAssertEqual(o4["max_completion_tokens"] as? Int, 1024)
+        XCTAssertNil(o4["temperature"])
+
+        // Gemini payload
+        let gem = ExternalAPIClient.buildGeminiPayload(
+            messages: sampleMessages,
+            tools: LocalTools.schema,
+            temperature: 0.5,
+            maxTokens: 1024
+        )
+        XCTAssertNotNil(gem["systemInstruction"])
+        let gemContents = try XCTUnwrap(gem["contents"] as? [[String: Any]])
+        XCTAssertEqual(gemContents.count, 3) // user, model(functionCall), user(functionResponse)
+        XCTAssertEqual(gemContents[1]["role"] as? String, "model")
+        let gemTools = try XCTUnwrap(gem["tools"] as? [[String: Any]])
+        XCTAssertNotNil(gemTools.first?["functionDeclarations"])
+
+        // Anthropic Claude payload
+        let claude = ExternalAPIClient.buildAnthropicPayload(
+            model: "claude-sonnet-4-20250514",
+            messages: sampleMessages,
+            tools: LocalTools.schema,
+            temperature: 0.5,
+            maxTokens: 1024
+        )
+        XCTAssertEqual(claude["system"] as? String, "Be concise.")
+        XCTAssertEqual(claude["stream"] as? Bool, true)
+        let claudeMsgs = try XCTUnwrap(claude["messages"] as? [[String: Any]])
+        XCTAssertEqual(claudeMsgs.count, 3)
+        let claudeTools = try XCTUnwrap(claude["tools"] as? [[String: Any]])
+        XCTAssertNotNil(claudeTools.first?["input_schema"])
+    }
 }

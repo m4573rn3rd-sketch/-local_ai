@@ -10,6 +10,7 @@ xcuserdata/
 # Prebuilt llama.cpp binary framework (>150 MB with dSYMs; rebuild via scripts/build-llama-xcframework.sh)
 Frameworks/llama.xcframework/
 
-# Local LLM weights & chat transcripts
+# Local LLM weights, chat transcripts & private helper scripts
 *.gguf
 chat-*.md
+scripts/

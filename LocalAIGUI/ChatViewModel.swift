@@ -32,6 +32,7 @@ final class ChatViewModel: ObservableObject {
     @Published var inputText: String = ""
     @Published var availableModels: [URL] = []
     @Published var selectedModelURL: URL?
+    @Published var activeSelection: ModelSelection?
     @Published var modelStatus: String = "Loading model…"
     @Published var isLoadingModel: Bool = false
     @Published var isGenerating: Bool = false
@@ -55,6 +56,7 @@ final class ChatViewModel: ObservableObject {
     let memoryStore: MemoryStore
     let historyStore: ChatHistoryStore
     let voice = VoiceController()
+    let externalAPIs = ExternalAPISettingsStore()
     let modelsDir = expandPath("~/Downloads/source/llm_modles")
     lazy var downloader: ModelDownloadManager = {
         let mgr = ModelDownloadManager(modelsDir: modelsDir)
@@ -92,10 +94,56 @@ final class ChatViewModel: ObservableObject {
         refreshModels()
         if autoLoadModel {
             if let initial = selectedModelURL {
+                activeSelection = .local(initial)
                 loadModel(url: initial)
             } else {
-                modelStatus = "No .gguf model found — click Open GGUF"
+                modelStatus = "No .gguf model found — click Open GGUF or select an External API"
             }
+        }
+    }
+
+    var activeModelDisplayName: String {
+        switch activeSelection {
+        case .external(let provider):
+            return "\(provider.shortName): \(externalAPIs.modelName(for: provider))"
+        case .local(let url):
+            return url.lastPathComponent
+        case nil:
+            return selectedModelURL?.lastPathComponent ?? "Local AI"
+        }
+    }
+
+    var isUsingExternalAPI: Bool {
+        if case .external = activeSelection { return true }
+        return false
+    }
+
+    func selectModel(_ selection: ModelSelection) {
+        switch selection {
+        case .local(let url):
+            activeSelection = .local(url)
+            selectedModelURL = url
+            loadModel(url: url)
+        case .external(let provider):
+            stopGenerating()
+            // Free local Metal GPU memory immediately when switching to a cloud API
+            let previousEngine = engine
+            engine = nil
+            previousEngine?.releaseResourcesSync()
+            isLoadingModel = false
+            selectedModelURL = nil
+            activeSelection = .external(provider)
+            refreshExternalAPIStatus()
+        }
+    }
+
+    func refreshExternalAPIStatus() {
+        guard case .external(let provider) = activeSelection else { return }
+        let modelName = externalAPIs.modelName(for: provider)
+        if externalAPIs.hasKey(for: provider) {
+            modelStatus = "\(provider.displayName) (\(modelName)) — Cloud API ready"
+        } else {
+            modelStatus = "\(provider.displayName) — Add API key in Settings (⌘,)"
         }
     }
 
@@ -126,7 +174,7 @@ final class ChatViewModel: ObservableObject {
         guard !persisted.isEmpty else { return }
         let firstUser = persisted.first(where: { $0.role == .user })?.content ?? "Conversation"
         let title = String(firstUser.replacingOccurrences(of: "\n", with: " ").prefix(64))
-        let modelName = selectedModelURL?.lastPathComponent ?? "Local AI"
+        let modelName = activeModelDisplayName
         let session = SavedChatSession(
             id: currentSessionID,
             title: title.isEmpty ? "Conversation" : title,
@@ -211,7 +259,7 @@ final class ChatViewModel: ObservableObject {
             guard !imported.isEmpty else { return }
             let session = SavedChatSession(
                 title: title,
-                modelName: selectedModelURL?.lastPathComponent ?? "Imported",
+                modelName: activeModelDisplayName,
                 messages: imported
             )
             let archive = historyStore.upsertSession(session)
@@ -245,7 +293,7 @@ final class ChatViewModel: ObservableObject {
         panel.canCreateDirectories = true
 
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        let modelName = selectedModelURL?.lastPathComponent ?? "Local AI"
+        let modelName = activeModelDisplayName
         do {
             if url.pathExtension.lowercased() == "json" {
                 let data = try ChatHistoryStore.exportJSON(messages: items, modelName: modelName, title: baseName)
@@ -316,8 +364,7 @@ final class ChatViewModel: ObservableObject {
             if !availableModels.contains(url) {
                 availableModels.append(url)
             }
-            selectedModelURL = url
-            loadModel(url: url)
+            selectModel(.local(url))
         }
     }
 
@@ -356,6 +403,7 @@ final class ChatViewModel: ObservableObject {
                 await MainActor.run {
                     self.engine = loaded
                     self.selectedModelURL = url
+                    self.activeSelection = .local(url)
                     self.isLoadingModel = false
                     self.modelStatus = "\(url.lastPathComponent) (\(desc), ctx \(chosenCtx)) — Metal ready"
                 }
@@ -414,9 +462,24 @@ final class ChatViewModel: ObservableObject {
     func sendMessage() {
         let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isGenerating, !isLoadingModel else { return }
-        guard let engine else {
-            messages.append(ChatMessageItem(role: .error, content: "No model loaded yet."))
-            return
+
+        let chosenProvider: ExternalAPIProvider?
+        if case .external(let provider) = activeSelection {
+            guard externalAPIs.hasKey(for: provider) else {
+                messages.append(ChatMessageItem(
+                    role: .error,
+                    content: "Please add your \(provider.displayName) API key in Settings (⌘,) → External APIs first."
+                ))
+                showSettingsSheet = true
+                return
+            }
+            chosenProvider = provider
+        } else {
+            guard engine != nil else {
+                messages.append(ChatMessageItem(role: .error, content: "No model loaded yet."))
+                return
+            }
+            chosenProvider = nil
         }
 
         voice.stopListening()
@@ -427,8 +490,9 @@ final class ChatViewModel: ObservableObject {
         apiMessages.append(["role": "user", "content": trimmed])
         isGenerating = true
 
+        let localEngine = engine
         activeTask = Task {
-            await runConversationTurn(engine: engine)
+            await runConversationTurn(localEngine: localEngine, externalProvider: chosenProvider)
             await MainActor.run {
                 self.isGenerating = false
                 self.activeTask = nil
@@ -437,7 +501,7 @@ final class ChatViewModel: ObservableObject {
         }
     }
 
-    private func runConversationTurn(engine: NativeLlamaActor) async {
+    private func runConversationTurn(localEngine: NativeLlamaActor?, externalProvider: ExternalAPIProvider?) async {
         for _ in 0..<LocalTools.maxToolRounds {
             if Task.isCancelled { return }
 
@@ -467,14 +531,32 @@ final class ChatViewModel: ObservableObject {
             )
 
             do {
-                let res = try await engine.generate(
-                    messages: snapshot,
-                    tools: tools,
-                    temperature: temp,
-                    maxTokens: 2048,
-                    enableThinking: thinking,
-                    callbacks: callbacks
-                )
+                let res: (content: String, thinking: String, toolCalls: [ToolCallItem], timings: [String: Any], interrupted: Bool)
+                if let provider = externalProvider {
+                    let key = externalAPIs.apiKey(for: provider)
+                    let modelName = externalAPIs.modelName(for: provider)
+                    res = try await ExternalAPIClient.generate(
+                        provider: provider,
+                        apiKey: key,
+                        model: modelName,
+                        messages: snapshot,
+                        tools: tools,
+                        temperature: temp,
+                        maxTokens: 2048,
+                        callbacks: callbacks
+                    )
+                } else if let engine = localEngine {
+                    res = try await engine.generate(
+                        messages: snapshot,
+                        tools: tools,
+                        temperature: temp,
+                        maxTokens: 2048,
+                        enableThinking: thinking,
+                        callbacks: callbacks
+                    )
+                } else {
+                    throw NSError(domain: "ChatViewModel", code: 1, userInfo: [NSLocalizedDescriptionKey: "No model or external API selected."])
+                }
 
                 if let idx = messages.firstIndex(where: { $0.id == assistantID }) {
                     messages[idx].content = res.content

@@ -1,0 +1,762 @@
+import Foundation
+
+enum ExternalAPIProvider: String, CaseIterable, Identifiable, Codable, Hashable {
+    case gemini
+    case openai
+    case claude
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .gemini: return "Google Gemini"
+        case .openai: return "OpenAI ChatGPT"
+        case .claude: return "Anthropic Claude"
+        }
+    }
+
+    var shortName: String {
+        switch self {
+        case .gemini: return "Gemini"
+        case .openai: return "ChatGPT"
+        case .claude: return "Claude"
+        }
+    }
+
+    var defaultModel: String {
+        switch self {
+        case .gemini: return "gemini-2.5-flash"
+        case .openai: return "gpt-4o-mini"
+        case .claude: return "claude-sonnet-4-20250514"
+        }
+    }
+
+    var suggestedModels: [String] {
+        switch self {
+        case .gemini: return ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
+        case .openai: return ["gpt-4o-mini", "gpt-4o", "o4-mini"]
+        case .claude: return ["claude-sonnet-4-20250514", "claude-3-7-sonnet-latest", "claude-3-5-haiku-latest"]
+        }
+    }
+
+    var keyPlaceholder: String {
+        switch self {
+        case .gemini: return "AIza..."
+        case .openai: return "sk-..."
+        case .claude: return "sk-ant-..."
+        }
+    }
+}
+
+enum ModelSelection: Hashable {
+    case local(URL)
+    case external(ExternalAPIProvider)
+
+    var displayLabel: String {
+        switch self {
+        case .local(let url):
+            return url.lastPathComponent
+        case .external(let provider):
+            return "\(provider.displayName) (API)"
+        }
+    }
+}
+
+private struct ExternalAPIConfigDisk: Codable {
+    var keys: [String: String] = [:]
+    var models: [String: String] = [:]
+}
+
+/// Persists External API keys and model choices privately in `~/Library/Application Support/LocalAI/api_keys.json` (0600).
+@MainActor
+final class ExternalAPISettingsStore: ObservableObject {
+    @Published var geminiKey: String = ""
+    @Published var openaiKey: String = ""
+    @Published var claudeKey: String = ""
+
+    @Published var geminiModel: String = ExternalAPIProvider.gemini.defaultModel
+    @Published var openaiModel: String = ExternalAPIProvider.openai.defaultModel
+    @Published var claudeModel: String = ExternalAPIProvider.claude.defaultModel
+
+    let storageURL: URL
+
+    nonisolated static var defaultStorageURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+        return base.appendingPathComponent("LocalAI/api_keys.json")
+    }
+
+    init(storageURL: URL = ExternalAPISettingsStore.defaultStorageURL) {
+        self.storageURL = storageURL
+        load()
+    }
+
+    func apiKey(for provider: ExternalAPIProvider) -> String {
+        switch provider {
+        case .gemini: return geminiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        case .openai: return openaiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        case .claude: return claudeKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    func hasKey(for provider: ExternalAPIProvider) -> Bool {
+        !apiKey(for: provider).isEmpty
+    }
+
+    func modelName(for provider: ExternalAPIProvider) -> String {
+        let raw: String
+        switch provider {
+        case .gemini: raw = geminiModel
+        case .openai: raw = openaiModel
+        case .claude: raw = claudeModel
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? provider.defaultModel : trimmed
+    }
+
+    func save() {
+        let config = ExternalAPIConfigDisk(
+            keys: [
+                ExternalAPIProvider.gemini.rawValue: apiKey(for: .gemini),
+                ExternalAPIProvider.openai.rawValue: apiKey(for: .openai),
+                ExternalAPIProvider.claude.rawValue: apiKey(for: .claude)
+            ],
+            models: [
+                ExternalAPIProvider.gemini.rawValue: modelName(for: .gemini),
+                ExternalAPIProvider.openai.rawValue: modelName(for: .openai),
+                ExternalAPIProvider.claude.rawValue: modelName(for: .claude)
+            ]
+        )
+        do {
+            let dir = storageURL.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try encoder.encode(config)
+            try data.write(to: storageURL, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: storageURL.path)
+        } catch {
+            // Non-fatal persistence error
+        }
+    }
+
+    func clearKey(for provider: ExternalAPIProvider) {
+        switch provider {
+        case .gemini: geminiKey = ""
+        case .openai: openaiKey = ""
+        case .claude: claudeKey = ""
+        }
+        save()
+    }
+
+    private func load() {
+        guard let data = try? Data(contentsOf: storageURL),
+              let cfg = try? JSONDecoder().decode(ExternalAPIConfigDisk.self, from: data) else {
+            return
+        }
+        geminiKey = cfg.keys[ExternalAPIProvider.gemini.rawValue] ?? ""
+        openaiKey = cfg.keys[ExternalAPIProvider.openai.rawValue] ?? ""
+        claudeKey = cfg.keys[ExternalAPIProvider.claude.rawValue] ?? ""
+
+        if let m = cfg.models[ExternalAPIProvider.gemini.rawValue], !m.isEmpty { geminiModel = m }
+        if let m = cfg.models[ExternalAPIProvider.openai.rawValue], !m.isEmpty { openaiModel = m }
+        if let m = cfg.models[ExternalAPIProvider.claude.rawValue], !m.isEmpty { claudeModel = m }
+    }
+}
+
+/// Streaming REST API client for Google Gemini, OpenAI ChatGPT, and Anthropic Claude (with local tool-calling support).
+enum ExternalAPIClient {
+    static func generate(
+        provider: ExternalAPIProvider,
+        apiKey: String,
+        model: String,
+        messages: [[String: Any]],
+        tools: [[String: Any]]?,
+        temperature: Double,
+        maxTokens: Int,
+        callbacks: StreamCallbacks
+    ) async throws -> (content: String, thinking: String, toolCalls: [ToolCallItem], timings: [String: Any], interrupted: Bool) {
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty else {
+            throw NSError(
+                domain: "ExternalAPIClient",
+                code: 401,
+                userInfo: [NSLocalizedDescriptionKey: "Missing \(provider.displayName) API key. Open Settings (⌘,) → External APIs to add your key."]
+            )
+        }
+
+        switch provider {
+        case .openai:
+            return try await streamOpenAI(
+                apiKey: trimmedKey,
+                model: model,
+                messages: messages,
+                tools: tools,
+                temperature: temperature,
+                maxTokens: maxTokens,
+                callbacks: callbacks
+            )
+        case .gemini:
+            return try await streamGemini(
+                apiKey: trimmedKey,
+                model: model,
+                messages: messages,
+                tools: tools,
+                temperature: temperature,
+                maxTokens: maxTokens,
+                callbacks: callbacks
+            )
+        case .claude:
+            return try await streamAnthropic(
+                apiKey: trimmedKey,
+                model: model,
+                messages: messages,
+                tools: tools,
+                temperature: temperature,
+                maxTokens: maxTokens,
+                callbacks: callbacks
+            )
+        }
+    }
+
+    // MARK: - Payload Builders (Pure & Unit-Testable)
+
+    static func buildOpenAIPayload(
+        model: String,
+        messages: [[String: Any]],
+        tools: [[String: Any]]?,
+        temperature: Double,
+        maxTokens: Int
+    ) -> [String: Any] {
+        var payload: [String: Any] = [
+            "model": model,
+            "messages": messages,
+            "stream": true
+        ]
+        let lower = model.lowercased()
+        let isReasoningModel = lower.hasPrefix("o1") || lower.hasPrefix("o3") || lower.hasPrefix("o4")
+        if isReasoningModel {
+            payload["max_completion_tokens"] = maxTokens
+        } else {
+            payload["max_tokens"] = maxTokens
+            payload["temperature"] = temperature
+        }
+        if let tools, !tools.isEmpty {
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+        }
+        return payload
+    }
+
+    static func buildGeminiPayload(
+        messages: [[String: Any]],
+        tools: [[String: Any]]?,
+        temperature: Double,
+        maxTokens: Int
+    ) -> [String: Any] {
+        var systemParts: [String] = []
+        var contents: [[String: Any]] = []
+        var toolNamesByCallID: [String: String] = [:]
+
+        for msg in messages {
+            let role = (msg["role"] as? String) ?? ""
+            let text = (msg["content"] as? String) ?? ""
+
+            if role == "system" {
+                if !text.isEmpty { systemParts.append(text) }
+                continue
+            }
+
+            if role == "user" {
+                contents.append([
+                    "role": "user",
+                    "parts": [["text": text]]
+                ])
+            } else if role == "assistant" {
+                var parts: [[String: Any]] = []
+                if !text.isEmpty {
+                    parts.append(["text": text])
+                }
+                if let toolCalls = msg["tool_calls"] as? [[String: Any]] {
+                    for tc in toolCalls {
+                        let callID = (tc["id"] as? String) ?? ""
+                        let fn = (tc["function"] as? [String: Any]) ?? [:]
+                        let name = (fn["name"] as? String) ?? ""
+                        let argsStr = (fn["arguments"] as? String) ?? "{}"
+                        if !callID.isEmpty && !name.isEmpty {
+                            toolNamesByCallID[callID] = name
+                        }
+                        let argsObj: [String: Any]
+                        if let d = argsStr.data(using: .utf8),
+                           let parsed = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                            argsObj = parsed
+                        } else {
+                            argsObj = [:]
+                        }
+                        if !name.isEmpty {
+                            parts.append([
+                                "functionCall": [
+                                    "name": name,
+                                    "args": argsObj
+                                ]
+                            ])
+                        }
+                    }
+                }
+                if !parts.isEmpty {
+                    contents.append(["role": "model", "parts": parts])
+                }
+            } else if role == "tool" {
+                let callID = (msg["tool_call_id"] as? String) ?? ""
+                let name = toolNamesByCallID[callID] ?? "tool"
+                let responseObj: [String: Any]
+                if let d = text.data(using: .utf8),
+                   let parsed = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                    responseObj = parsed
+                } else {
+                    responseObj = ["output": text]
+                }
+                let part: [String: Any] = [
+                    "functionResponse": [
+                        "name": name,
+                        "response": responseObj
+                    ]
+                ]
+                contents.append(["role": "user", "parts": [part]])
+            }
+        }
+
+        var payload: [String: Any] = [
+            "contents": contents,
+            "generationConfig": [
+                "temperature": temperature,
+                "maxOutputTokens": maxTokens
+            ]
+        ]
+
+        if !systemParts.isEmpty {
+            payload["systemInstruction"] = [
+                "parts": [["text": systemParts.joined(separator: "\n\n")]]
+            ]
+        }
+
+        if let tools, !tools.isEmpty {
+            let declarations: [[String: Any]] = tools.compactMap { tool in
+                guard let fn = tool["function"] as? [String: Any],
+                      let name = fn["name"] as? String else { return nil }
+                var decl: [String: Any] = [
+                    "name": name,
+                    "description": (fn["description"] as? String) ?? ""
+                ]
+                if let params = fn["parameters"] as? [String: Any] {
+                    decl["parameters"] = params
+                }
+                return decl
+            }
+            if !declarations.isEmpty {
+                payload["tools"] = [["functionDeclarations": declarations]]
+            }
+        }
+
+        return payload
+    }
+
+    static func buildAnthropicPayload(
+        model: String,
+        messages: [[String: Any]],
+        tools: [[String: Any]]?,
+        temperature: Double,
+        maxTokens: Int
+    ) -> [String: Any] {
+        var systemParts: [String] = []
+        var anthropicMessages: [[String: Any]] = []
+
+        for msg in messages {
+            let role = (msg["role"] as? String) ?? ""
+            let text = (msg["content"] as? String) ?? ""
+
+            if role == "system" {
+                if !text.isEmpty { systemParts.append(text) }
+                continue
+            }
+
+            if role == "user" {
+                anthropicMessages.append([
+                    "role": "user",
+                    "content": text
+                ])
+            } else if role == "assistant" {
+                var blocks: [[String: Any]] = []
+                if !text.isEmpty {
+                    blocks.append(["type": "text", "text": text])
+                }
+                if let toolCalls = msg["tool_calls"] as? [[String: Any]] {
+                    for tc in toolCalls {
+                        let callID = (tc["id"] as? String) ?? "tool_\(UUID().uuidString.prefix(8))"
+                        let fn = (tc["function"] as? [String: Any]) ?? [:]
+                        let name = (fn["name"] as? String) ?? ""
+                        let argsStr = (fn["arguments"] as? String) ?? "{}"
+                        let inputObj: [String: Any]
+                        if let d = argsStr.data(using: .utf8),
+                           let parsed = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                            inputObj = parsed
+                        } else {
+                            inputObj = [:]
+                        }
+                        if !name.isEmpty {
+                            blocks.append([
+                                "type": "tool_use",
+                                "id": callID,
+                                "name": name,
+                                "input": inputObj
+                            ])
+                        }
+                    }
+                }
+                if !blocks.isEmpty {
+                    anthropicMessages.append(["role": "assistant", "content": blocks])
+                }
+            } else if role == "tool" {
+                let callID = (msg["tool_call_id"] as? String) ?? ""
+                let block: [String: Any] = [
+                    "type": "tool_result",
+                    "tool_use_id": callID,
+                    "content": text
+                ]
+                // Merge consecutive tool_result blocks into a single user message as required by Anthropic API
+                if let last = anthropicMessages.last,
+                   (last["role"] as? String) == "user",
+                   var existingBlocks = last["content"] as? [[String: Any]],
+                   existingBlocks.first?["type"] as? String == "tool_result" {
+                    existingBlocks.append(block)
+                    anthropicMessages[anthropicMessages.count - 1]["content"] = existingBlocks
+                } else {
+                    anthropicMessages.append(["role": "user", "content": [block]])
+                }
+            }
+        }
+
+        var payload: [String: Any] = [
+            "model": model,
+            "max_tokens": maxTokens,
+            "temperature": temperature,
+            "stream": true,
+            "messages": anthropicMessages
+        ]
+
+        if !systemParts.isEmpty {
+            payload["system"] = systemParts.joined(separator: "\n\n")
+        }
+
+        if let tools, !tools.isEmpty {
+            let claudeTools: [[String: Any]] = tools.compactMap { tool in
+                guard let fn = tool["function"] as? [String: Any],
+                      let name = fn["name"] as? String else { return nil }
+                let schema = (fn["parameters"] as? [String: Any]) ?? ["type": "object", "properties": [:]]
+                return [
+                    "name": name,
+                    "description": (fn["description"] as? String) ?? "",
+                    "input_schema": schema
+                ]
+            }
+            if !claudeTools.isEmpty {
+                payload["tools"] = claudeTools
+            }
+        }
+
+        return payload
+    }
+
+    // MARK: - OpenAI ChatGPT Streaming
+
+    private static func streamOpenAI(
+        apiKey: String,
+        model: String,
+        messages: [[String: Any]],
+        tools: [[String: Any]]?,
+        temperature: Double,
+        maxTokens: Int,
+        callbacks: StreamCallbacks
+    ) async throws -> (content: String, thinking: String, toolCalls: [ToolCallItem], timings: [String: Any], interrupted: Bool) {
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        let url = URL(string: "https://api.openai.com/v1/chat/completions")!
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        let payload = buildOpenAIPayload(
+            model: model,
+            messages: messages,
+            tools: tools,
+            temperature: temperature,
+            maxTokens: maxTokens
+        )
+        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let (bytes, response) = try await URLSession.shared.bytes(for: req)
+        try await validateHTTP(response: response, bytes: bytes, providerName: "OpenAI ChatGPT")
+
+        var content = ""
+        var thinking = ""
+        var toolCallsByIdx: [Int: ToolCallItem] = [:]
+        var interrupted = false
+
+        for try await line in bytes.lines {
+            if Task.isCancelled {
+                interrupted = true
+                break
+            }
+            guard line.hasPrefix("data:") else { continue }
+            let dataStr = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+            if dataStr == "[DONE]" { break }
+            guard let data = dataStr.data(using: .utf8),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let choices = json["choices"] as? [[String: Any]],
+                  let delta = choices.first?["delta"] as? [String: Any] else {
+                continue
+            }
+
+            if let r = delta["reasoning_content"] as? String, !r.isEmpty {
+                thinking += r
+                callbacks.onThinking?(r)
+            }
+            if let c = delta["content"] as? String, !c.isEmpty {
+                content += c
+                callbacks.onContent?(c)
+            }
+            if let tcDeltas = delta["tool_calls"] as? [[String: Any]] {
+                for tc in tcDeltas {
+                    let idx = (tc["index"] as? Int) ?? 0
+                    var entry = toolCallsByIdx[idx] ?? ToolCallItem(
+                        id: "call_\(idx)_\(UUID().uuidString.prefix(6))",
+                        type: "function",
+                        name: "",
+                        arguments: ""
+                    )
+                    if let id = tc["id"] as? String, !id.isEmpty { entry.id = id }
+                    if let fn = tc["function"] as? [String: Any] {
+                        if let n = fn["name"] as? String { entry.name += n }
+                        if let a = fn["arguments"] as? String { entry.arguments += a }
+                    }
+                    toolCallsByIdx[idx] = entry
+                }
+            }
+        }
+
+        let sortedCalls = toolCallsByIdx.keys.sorted().compactMap { toolCallsByIdx[$0] }.filter { !$0.name.isEmpty }
+        return (content, thinking, sortedCalls, makeCloudTimings(t0: t0, chars: content.count), interrupted)
+    }
+
+    // MARK: - Google Gemini Streaming
+
+    private static func streamGemini(
+        apiKey: String,
+        model: String,
+        messages: [[String: Any]],
+        tools: [[String: Any]]?,
+        temperature: Double,
+        maxTokens: Int,
+        callbacks: StreamCallbacks
+    ) async throws -> (content: String, thinking: String, toolCalls: [ToolCallItem], timings: [String: Any], interrupted: Bool) {
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        let encodedModel = model.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? model
+        let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(encodedModel):streamGenerateContent?alt=sse")!
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
+        let payload = buildGeminiPayload(
+            messages: messages,
+            tools: tools,
+            temperature: temperature,
+            maxTokens: maxTokens
+        )
+        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let (bytes, response) = try await URLSession.shared.bytes(for: req)
+        try await validateHTTP(response: response, bytes: bytes, providerName: "Google Gemini")
+
+        var content = ""
+        var thinking = ""
+        var toolCalls: [ToolCallItem] = []
+        var interrupted = false
+
+        for try await line in bytes.lines {
+            if Task.isCancelled {
+                interrupted = true
+                break
+            }
+            guard line.hasPrefix("data:") else { continue }
+            let dataStr = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+            guard let data = dataStr.data(using: .utf8),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let candidates = json["candidates"] as? [[String: Any]],
+                  let contentObj = candidates.first?["content"] as? [String: Any],
+                  let parts = contentObj["parts"] as? [[String: Any]] else {
+                continue
+            }
+
+            for part in parts {
+                if let text = part["text"] as? String, !text.isEmpty {
+                    let isThought = (part["thought"] as? Bool) ?? false
+                    if isThought {
+                        thinking += text
+                        callbacks.onThinking?(text)
+                    } else {
+                        content += text
+                        callbacks.onContent?(text)
+                    }
+                } else if let fnCall = part["functionCall"] as? [String: Any],
+                          let name = fnCall["name"] as? String, !name.isEmpty {
+                    let argsObj = fnCall["args"] ?? [:]
+                    let argsStr: String
+                    if let d = try? JSONSerialization.data(withJSONObject: argsObj),
+                       let s = String(data: d, encoding: .utf8) {
+                        argsStr = s
+                    } else {
+                        argsStr = "{}"
+                    }
+                    toolCalls.append(ToolCallItem(
+                        id: "gemini_\(UUID().uuidString.prefix(8))",
+                        type: "function",
+                        name: name,
+                        arguments: argsStr
+                    ))
+                }
+            }
+        }
+
+        return (content, thinking, toolCalls, makeCloudTimings(t0: t0, chars: content.count), interrupted)
+    }
+
+    // MARK: - Anthropic Claude Streaming
+
+    private static func streamAnthropic(
+        apiKey: String,
+        model: String,
+        messages: [[String: Any]],
+        tools: [[String: Any]]?,
+        temperature: Double,
+        maxTokens: Int,
+        callbacks: StreamCallbacks
+    ) async throws -> (content: String, thinking: String, toolCalls: [ToolCallItem], timings: [String: Any], interrupted: Bool) {
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        let url = URL(string: "https://api.anthropic.com/v1/messages")!
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+        req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        let payload = buildAnthropicPayload(
+            model: model,
+            messages: messages,
+            tools: tools,
+            temperature: temperature,
+            maxTokens: maxTokens
+        )
+        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let (bytes, response) = try await URLSession.shared.bytes(for: req)
+        try await validateHTTP(response: response, bytes: bytes, providerName: "Anthropic Claude")
+
+        var content = ""
+        var thinking = ""
+        var toolCalls: [ToolCallItem] = []
+        var activeTool: ToolCallItem?
+        var interrupted = false
+
+        for try await line in bytes.lines {
+            if Task.isCancelled {
+                interrupted = true
+                break
+            }
+            guard line.hasPrefix("data:") else { continue }
+            let dataStr = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+            guard let data = dataStr.data(using: .utf8),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let eventType = json["type"] as? String else {
+                continue
+            }
+
+            switch eventType {
+            case "content_block_start":
+                if let block = json["content_block"] as? [String: Any],
+                   (block["type"] as? String) == "tool_use" {
+                    let id = (block["id"] as? String) ?? "claude_\(UUID().uuidString.prefix(8))"
+                    let name = (block["name"] as? String) ?? ""
+                    activeTool = ToolCallItem(id: id, type: "function", name: name, arguments: "")
+                }
+            case "content_block_delta":
+                guard let delta = json["delta"] as? [String: Any],
+                      let deltaType = delta["type"] as? String else { continue }
+                if deltaType == "text_delta", let text = delta["text"] as? String, !text.isEmpty {
+                    content += text
+                    callbacks.onContent?(text)
+                } else if deltaType == "thinking_delta", let t = delta["thinking"] as? String, !t.isEmpty {
+                    thinking += t
+                    callbacks.onThinking?(t)
+                } else if deltaType == "input_json_delta", let partial = delta["partial_json"] as? String {
+                    activeTool?.arguments += partial
+                }
+            case "content_block_stop":
+                if var finished = activeTool {
+                    if finished.arguments.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        finished.arguments = "{}"
+                    }
+                    if !finished.name.isEmpty {
+                        toolCalls.append(finished)
+                    }
+                    activeTool = nil
+                }
+            case "error":
+                let errMsg = (json["error"] as? [String: Any])?["message"] as? String ?? "Anthropic stream error."
+                throw NSError(domain: "ExternalAPIClient", code: 500, userInfo: [NSLocalizedDescriptionKey: "Claude error: \(errMsg)"])
+            default:
+                break
+            }
+        }
+
+        return (content, thinking, toolCalls, makeCloudTimings(t0: t0, chars: content.count), interrupted)
+    }
+
+    // MARK: - Helpers
+
+    private static func validateHTTP(response: URLResponse, bytes: URLSession.AsyncBytes, providerName: String) async throws {
+        guard let http = response as? HTTPURLResponse else { return }
+        guard (200...299).contains(http.statusCode) else {
+            var errData = Data()
+            for try await b in bytes {
+                errData.append(b)
+                if errData.count > 4096 { break }
+            }
+            let body = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let detail = extractErrorMessage(from: errData) ?? (body.isEmpty ? "HTTP \(http.statusCode)" : body)
+            throw NSError(
+                domain: "ExternalAPIClient",
+                code: http.statusCode,
+                userInfo: [NSLocalizedDescriptionKey: "\(providerName) API error (HTTP \(http.statusCode)): \(detail)"]
+            )
+        }
+    }
+
+    private static func extractErrorMessage(from data: Data) -> String? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        if let err = obj["error"] as? [String: Any], let msg = err["message"] as? String {
+            return msg
+        }
+        if let msg = obj["message"] as? String {
+            return msg
+        }
+        return nil
+    }
+
+    private static func makeCloudTimings(t0: UInt64, chars: Int) -> [String: Any] {
+        let elapsedSec = max(0.001, Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000_000.0)
+        let estTokens = max(1, chars / 4)
+        return [
+            "predicted_n": estTokens,
+            "predicted_ms": elapsedSec * 1000.0,
+            "predicted_per_second": Double(estTokens) / elapsedSec
+        ]
+    }
+}

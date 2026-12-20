@@ -27,7 +27,7 @@ struct LocalAIGUIApp: App {
 
     var body: some Scene {
         WindowGroup("Local AI") {
-            ContentView(viewModel: viewModel, voice: viewModel.voice)
+            ContentView(viewModel: viewModel, voice: viewModel.voice, externalAPIs: viewModel.externalAPIs)
                 .frame(minWidth: 680, minHeight: 480)
                 .onAppear {
                     let vm = viewModel
