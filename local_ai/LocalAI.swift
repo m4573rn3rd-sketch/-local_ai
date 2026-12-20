@@ -202,10 +202,16 @@ struct LocalAI {
                     let s = formatStats(timings: timings)
                     if !s.isEmpty { TerminalIO.writeErr(s + "\n") }
                 }
-                if interrupted { Darwin.exit(130) }
+                if interrupted {
+                    nativeEngine?.releaseResourcesSync()
+                    NativeLlamaActor.shutdownBackend()
+                    Darwin.exit(130)
+                }
                 return
             } catch {
                 TerminalIO.writeErr("Error: \(error.localizedDescription)\n")
+                nativeEngine?.releaseResourcesSync()
+                NativeLlamaActor.shutdownBackend()
                 Darwin.exit(1)
             }
         }

@@ -160,15 +160,20 @@ final class ChatViewModel: ObservableObject {
         engine = nil
         previousEngine?.releaseResourcesSync()
 
+        let fileBytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        let physicalGB = Double(ProcessInfo.processInfo.physicalMemory) / pow(1024.0, 3.0)
+        // On 8 GB unified-memory Macs, use 2048 ctx for >3.6 GiB models (e.g. Gemma 3n E4B) to stay safely within Metal limits
+        let chosenCtx = (physicalGB <= 9.0 && Double(fileBytes) > 3.6 * pow(1024.0, 3.0)) ? 2048 : 4096
+
         Task.detached(priority: .userInitiated) {
             do {
-                let loaded = try NativeLlamaActor(modelPath: url, ctxSize: 4096, gpuLayers: 99, verbose: false)
+                let loaded = try NativeLlamaActor(modelPath: url, ctxSize: chosenCtx, gpuLayers: 99, verbose: false)
                 let desc = await loaded.modelDescription()
                 await MainActor.run {
                     self.engine = loaded
                     self.selectedModelURL = url
                     self.isLoadingModel = false
-                    self.modelStatus = "\(url.lastPathComponent) (\(desc)) — Metal ready"
+                    self.modelStatus = "\(url.lastPathComponent) (\(desc), ctx \(chosenCtx)) — Metal ready"
                 }
             } catch {
                 await MainActor.run {
