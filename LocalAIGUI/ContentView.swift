@@ -377,6 +377,8 @@ struct ContentView: View {
                     } label: {
                         Text("#\(tag)")
                             .font(.caption2.weight(.medium))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
                             .background(Color.accentColor.opacity(0.14))
@@ -395,6 +397,7 @@ struct ContentView: View {
                         Image(systemName: "tag")
                             .font(.system(size: 9))
                     }
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(Color.secondary.opacity(0.14))
@@ -405,7 +408,7 @@ struct ContentView: View {
                 .help("Add or edit tags for this conversation")
             }
 
-            Spacer()
+            Spacer(minLength: 4)
             if voice.isSpeaking {
                 Button {
                     voice.stopSpeaking()
@@ -420,6 +423,8 @@ struct ContentView: View {
             Text("\(viewModel.isUsingAgyCLI ? "Antigravity (agy)" : (viewModel.isUsingMCPServer ? "External MCP" : (viewModel.isUsingExternalAPI ? "Cloud API" : "In-process Metal")))\(viewModel.contextTurnCount > 0 ? " • Shared Context: \(viewModel.contextTurnCount) msgs" : "") • Local \(TokenUsageLedger.formatCount(viewModel.tokenUsage.local.totalTokens)) tok • Cloud \(TokenUsageLedger.formatCount(viewModel.tokenUsage.cloudTotal.totalTokens)) tok • Memory \(viewModel.memoryFiles.count) .md\(voice.spokenResponsesEnabled ? " • Speech On" : "")\(voice.microphoneEnabled ? " • Mic On" : "")")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
+                .lineLimit(1)
+                .truncationMode(.tail)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
@@ -2287,124 +2292,69 @@ struct HelpSheetView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    GroupBox("Models, External APIs & Safe Switching (Settings ⌘,)") {
+                    GroupBox("Top Toolbar Controls") {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("• Switch between local Apple Silicon .gguf models and Cloud APIs (Google Gemini, OpenAI ChatGPT, Anthropic Claude) from the top Model dropdown — each Cloud provider opens a submenu so you can pick the exact model you want.")
-                            Text("• Switching models automatically stops any active generation and unloads the previous Metal model before loading the next one to protect 8 GB Macs from memory crashes.")
-                            Text("• Add your Gemini, ChatGPT, or Claude API keys in Settings (⌘,) → External APIs. Keys are stored privately (0600) in ~/Library/Application Support/LocalAI/api_keys.json and never committed to Git.")
-                            Text("• Open Settings & Models (⌘,) to download Qwen 3.5, Microsoft Phi-4-mini, Google Gemma 3n (E2B / E4B), Gemma 3, Llama 3.2, or any custom Hugging Face .gguf URL, and customize your Storage & Save Locations (LLM models, image models, generated media, Markdown memory, chat history, and working folder).")
+                            Text("• Sidebar Toggle (⌘\\): Show or hide the left Conversations, Folders & Tags panel.")
+                            Text("• Model / Image Model Selector: In Chat Mode, switch between Local Apple Silicon Metal (.gguf) models, Cloud APIs (Google Gemini, OpenAI ChatGPT, Anthropic Claude), External MCP Servers, and Antigravity CLI (agy). In Media Mode, switches automatically to Image Models (Nano Banana 3/2/Pro, Local Metal Diffusion, and Remote MCP Servers).")
+                            Text("• Media Generation Icon (next to Model Selector): Toggles between Chat Mode and Media Generation Mode — automatically swaps both the Model dropdown and right-side Controls panel to Image Generation.")
+                            Text("• Open GGUF (⌘O): Open any local .gguf model file directly from Finder.")
+                            Text("• Thinking Toggle (brain icon): Enable or disable step-by-step reasoning traces (<think> blocks) on reasoning-capable models.")
+                            Text("• Tools Toggle (wrench icon): Enable or disable confirmation-gated local agent tools (run_command, read_file, write_file, list_dir, generate_image, and memory tools).")
+                            Text("• Light / Dark Mode Toggle (⇧⌘D): Cycle between Light and Dark appearance (or pick System in View / Settings).")
+                            Text("• New Chat (⌘K): Saves the current thread and starts a new conversation in the currently selected folder.")
+                            Text("• Memory (⌘M), Settings (⌘,), and Right Controls Toggle (⌥⌘\\): Quick access to Markdown memory files, Settings & Storage Locations, and the collapsible right inspector.")
                         }
                         .font(.callout)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(6)
                     }
 
-                    GroupBox("Right Model Controls & Token Usage Panel (⌥⌘\\)") {
+                    GroupBox("Left Sidebar Controls — Nested Folders, Colors & Tags (⌘\\)") {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("• Toggle the collapsible right panel with the toolbar slider icon or ⌥⌘\\ (and the left Conversations panel with ⌘\\).")
-                            Text("• Adapts live to whichever Local or Cloud model is active: switch Cloud models or custom IDs, view supported Capabilities badges, and tune Temperature, Top-P, Top-K (local), Max Output Tokens, Context Window (Auto/2048/4096/8192), Thinking mode, and System Prompt.")
-                            Text("• Token Usage tracks exact Local AI (Metal) vs. Cloud API prompt/output tokens (with per-provider Gemini, ChatGPT, and Claude totals) for both All-Time and This Session, plus a live readout in the top status bar.")
+                            Text("• Nested Collapsible Folders: Conversations appear visually nested under their color-coded parent folders with a disclosure chevron to expand/collapse and a + button on each folder header to start a chat inside it.")
+                            Text("• Folder Tab Strip & Colors: Click All, Unfiled, or any folder tab to filter. Double-click or right-click any custom folder tab (or click the palette button) to rename it, pick an icon, or choose from 10 color presets or any custom macOS color. Drag any chat onto a folder tab or header to move it.")
+                            Text("• Search & Sort Bar: Search conversation titles, message text, model names, or #tags, and sort by Newest, Oldest, Title A–Z/Z–A, or Message Count.")
+                            Text("• + Tag Button & #tag Strip: Click the little + Tag button in the sidebar or top status bar (or right-click any conversation → Edit Tags… / Quick Tag) to tag threads. Click any #tag chip to group and view all conversations sharing that tag.")
                         }
                         .font(.callout)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(6)
                     }
 
-                    GroupBox("File Attachments — Text, Code, PDF & Images (⌘U)") {
+                    GroupBox("Chat Window, Sub-Conversations & Composer Controls") {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("• Click the paperclip icon in the chat bar, press ⌘U, or drag and drop files directly onto the chat window.")
-                            Text("• Plain text, source code, Markdown, JSON, CSV, logs, and .pdf files (extracted natively via PDFKit) work across every Local Metal and Cloud model.")
-                            Text("• Images (.png, .jpg, .webp, .heic, .gif) are sent natively as multimodal vision inputs on Google Gemini, OpenAI ChatGPT, and Anthropic Claude.")
+                            Text("• Top Status Bar: Shows active model status, current chat #tag chips + little + Tag button, Speaking stop pill, and live Local vs. Cloud token usage + Memory file count.")
+                            Text("• Inline Generated Images & Live ETA: Images generated in Media Mode or via the generate_image tool appear right inside the chat bubble with a live \"Creating image…\" progress bar and time estimate. Double-click any image to open in Preview, or use Open / Copy Image / Show in Finder.")
+                            Text("• Native Sub-Conversation Windows: Double-click any assistant reply (or click its Sub-chat pill) to open a resizable, minimizable, maximizable macOS window scoped to that response with full main-chat context. Closing it returns to the main chat while keeping any running sub-chat task active in the background.")
+                            Text("• Composer Bar: Paperclip (⌘U) or drag-and-drop attaches Text, Code, PDFs (via PDFKit), and Vision Images; Microphone (⌘L) streams on-device voice dictation; Send / Generate button submits your prompt; red Stop button (⌘.) cancels generation immediately.")
+                            Text("• Inline Tool Approval Banner: Shell commands (run_command) and file writes (write_file) pause with Allow, Always Allow, and Deny buttons before executing.")
                         }
                         .font(.callout)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(6)
                     }
 
-                    GroupBox("Appearance & Themes (⇧⌘D)") {
+                    GroupBox("Right Panel — Adaptive Model & Media Controls (⌥⌘\\)") {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("• Switch between System, Light Mode, and Dark Mode in Settings (⌘,), the View menu, or with the 1-click sun/moon toolbar button (⇧⌘D).")
+                            Text("• Chat Mode — Active Model Card: Adapts to your active backend — switch Cloud models or custom IDs (Gemini, ChatGPT, Claude), inspect/refresh External MCP Servers and remote MCP tools, or configure Antigravity CLI (agy) Model, Effort (Low–XHigh), Agent Mode (Auto / Accept Edits / Plan), and Conversation ID resume.")
+                            Text("• Working Folder Card: Choose the active Working Directory used as default cwd for run_command, list_dir, and agy CLI (remembered across launches).")
+                            Text("• Token Usage Tracker: Tracks exact All-Time and This-Session prompt/output tokens separately for Local Metal vs. Cloud / MCP / agy providers.")
+                            Text("• Sampling & Context Parameters: Tune Temperature, Top-P, Top-K (local), Max Output Tokens, Context Window (Auto / 2048 / 4096 / 8192), System Prompt override, Thinking, Tools, and Voice quick toggles.")
+                            Text("• Media Mode Controls: When Media Mode is active, the right panel switches to Image Backend/Model, Aspect Ratio (1:1, 16:9, 9:16, 4:3, 3:2), Resolution (256/384/512px for MCP), Sampling Steps slider, Negative Prompt, and Media Manager shortcut.")
                         }
                         .font(.callout)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(6)
                     }
 
-                    GroupBox("Persistent Markdown (.md) Memory (⌘M)") {
+                    GroupBox("Multi-Window, Storage Locations, Studio Windows & Settings (⌘,)") {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("• Notes are stored as plain Markdown files inside ~/Documents/LocalAI/memory/ (default MEMORY.md plus custom topic .md files).")
-                            Text("• Ask the AI \"remember that...\" or open Tools → Memory Files (⌘M) to view, create, edit, or delete .md notes manually.")
-                            Text("• Both LocalAI.app and the local-ai CLI share the exact same memory folder.")
-                        }
-                        .font(.callout)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(6)
-                    }
-
-                    GroupBox("Tools, History, Import & Export") {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("• File → Import Conversation (⌘I) loads saved .md or .json transcripts so you can continue chatting right where you left off.")
-                            Text("• File → Export Conversation (⌘E) saves your chat as clean Markdown (.md) or JSON (.json).")
-                            Text("• Tools → History (⌘Y) lets you resume past chat sessions and audit every local tool execution.")
-                            Text("• Shell commands (run_command) and file writes (write_file) always prompt for your explicit approval before running.")
-                        }
-                        .font(.callout)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(6)
-                    }
-
-                    GroupBox("Voice Input & Spoken Responses (Settings ⌘,)") {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("• Turn Spoken Responses on or off in Settings (⌘,) or the Tools menu to hear replies read aloud using macOS native voices.")
-                            Text("• Turn Enable Microphone on in Settings (⌘,) to show the mic button in the chat bar (or press ⌘L) and talk to the AI using Apple Silicon on-device speech recognition.")
-                            Text("• Enable Auto-Send After Speaking Pause for hands-free voice conversations, or leave it off to edit transcripts before sending.")
-                        }
-                        .font(.callout)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(6)
-                    }
-
-                    GroupBox("Folders & Conversation Sidebar (⌘\\)") {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("• Use the left sidebar to switch between saved chats, filter by folder tabs (All, Unfiled, or custom folders), search messages, and sort by Newest, Oldest, Title, or Message Count.")
-                            Text("• Create folders with the + Folder button (or ⇧⌘N), double-click or right-click any folder tab to rename it or set a custom tab color, drag any conversation straight onto a folder tab to organize it, or right-click any conversation to Move, Pin, Rename, Export, or Delete.")
-                            Text("• Clicking New Chat while a folder tab is selected automatically places the new conversation inside that folder.")
-                        }
-                        .font(.callout)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(6)
-                    }
-
-                    GroupBox("AI Image Generation, Media Mode & Media Manager (⇧⌘I)") {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("• Click the Media icon right next to the top Model dropdown to switch into Media Generation Mode: the Model picker automatically switches to Image Models (Nano Banana 3/2/Pro, Local Metal Diffusion, and Remote MCP Servers), the right panel switches to Media Controls, and prompts generate images straight into the chat.")
-                            Text("• Open Tools → Media → Manager… (⇧⌘I) to generate, browse, search, copy, attach, or double-click any image to view it full-screen in the lightbox or macOS Preview.")
-                            Text("• Chat and sub-conversation agents can also call the generate_image tool automatically (with Nano Banana 3, Local Metal Diffusion via sd-cli, or remote MCP servers).")
-                        }
-                        .font(.callout)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(6)
-                    }
-
-                    GroupBox("Sub-Conversations, Multi-Window, Cross-Model Handoff & Workspace Memory") {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("• Press ⌘N (File → New Window) to open independent windows so you can chat with different models or generate images in parallel without interrupting another window's active generation.")
-                            Text("• Double-click any assistant response to open a threaded Sub-Conversation within the full context of the main chat, with its own model switcher and full agent tool support.")
-                            Text("• Switching between Local Metal, Gemini, ChatGPT, Claude, or External MCP models mid-chat preserves the entire conversation, attachments, and tool results seamlessly.")
-                            Text("• Local AI automatically remembers your last conversation, open sub-chat, selected model, active folder tab, panel layout, working directory, and unsent draft across restarts.")
-                        }
-                        .font(.callout)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(6)
-                    }
-
-                    GroupBox("Antigravity CLI (agy), Tags, MCP & Swift .gguf Trainer (⇧⌘T)") {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("• Select Antigravity CLI (agy) from the top Model dropdown to chat directly with your locally installed `agy` agent inside LocalAI.app — pick your agy model, effort, and execution mode, or paste an agy Conversation ID in Model Controls to continue an existing thread.")
-                            Text("• Click the little + Tag button in the left sidebar or top status bar (or right-click any conversation → Edit Tags…) to tag threads and group/filter related conversations together by #tag.")
-                            Text("• Enable the 100% Swift Built-in MCP Server in Settings (⌘,) or run `local-ai --serve-mcp` on macOS or Linux/ARM64 to serve chat (`/v1/chat/completions`), MCP JSON-RPC (`/mcp`), and remote image generation (`/v1/images/generations`).")
-                            Text("• Add external MCP servers in Settings (⌘,) → External MCP Servers, then pick them from the top Model dropdown (or Media Mode picker) to chat or generate images remotely.")
-                            Text("• Open Tools → LLM → Train… (⇧⌘T) to launch the 100% native Swift .gguf Studio window, train your own Llama-architecture .gguf from text, .jsonl, Memory, or Chat History, and load it directly on Apple Silicon Metal.")
+                            Text("• Simultaneous Multi-Window (File → New Window / ⌘N): Open multiple independent windows to chat with different models or generate images in parallel without interrupting another window. Windows sharing the same local .gguf safely share one Metal engine.")
+                            Text("• Storage & Save Locations (Settings ⌘,): Choose custom folders (with Reveal in Finder & Reset) for LLM Models, Image Models, Generated Media, Markdown Memory, Chat & Tool History, and Working Folder.")
+                            Text("• Dedicated Studio Windows: Open Tools → Media → Manager… (⇧⌘I) to generate, browse, search, and full-screen inspect AI images; open Tools → LLM → Train… (⇧⌘T) to train and export your own .gguf natively in Swift.")
+                            Text("• Voice & Audio (Settings ⌘,): Enable/disable Spoken Responses (macOS TTS voice & speed) and Microphone Voice Input (on-device Apple Silicon speech recognition + optional Auto-Send).")
+                            Text("• Built-in 100% Swift MCP Server (Settings ⌘, or `local-ai --serve-mcp`): Serve local chat (/v1/chat/completions), MCP JSON-RPC (/mcp), and remote image generation (/v1/images/generations) on macOS or Linux/ARM64.")
+                            Text("• Import / Export & History: File → Import (⌘I) / Export (⌘E) .md or .json transcripts; Tools → History (⌘Y) to audit past chats & tool calls; Tools → Memory Files (⌘M) to edit .md memory files.")
                         }
                         .font(.callout)
                         .frame(maxWidth: .infinity, alignment: .leading)

@@ -441,9 +441,10 @@ struct MediaManagerWindowView: View {
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Text("Double-click image to open")
+                    Text("Double-click to open")
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
+                        .lineLimit(1)
                 }
 
                 Text(current.modelName)

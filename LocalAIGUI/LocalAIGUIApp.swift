@@ -560,9 +560,9 @@ private enum ScreenshotExporter {
         _ = try? memStore.appendEntry(topic: "projects", entry: "Building local_ai (SwiftUI + llama.cpp) and MOPy Fish macOS.")
 
         let histStore = ChatHistoryStore(directory: tempRoot.appendingPathComponent("history"))
-        let (workFolder, _) = histStore.createFolder(name: "Coding", icon: "terminal")
-        let (researchFolder, _) = histStore.createFolder(name: "Research", icon: "sparkles")
-        _ = histStore.createFolder(name: "Personal", icon: "star")
+        let (workFolder, _) = histStore.createFolder(name: "Coding", icon: "terminal", colorHex: "#2F80ED")
+        let (researchFolder, _) = histStore.createFolder(name: "Research", icon: "sparkles", colorHex: "#AF52DE")
+        let (mediaFolder, _) = histStore.createFolder(name: "Media", icon: "star", colorHex: "#30A46C")
 
         let mainSession = SavedChatSession(
             title: "Summarize release notes & check git status",
@@ -574,13 +574,18 @@ private enum ScreenshotExporter {
                 PersistedChatMessage(role: .tool, content: "exit 0 — main (clean working tree)", toolName: "run_command"),
                 PersistedChatMessage(
                     role: .assistant,
-                    content: "You're on branch **main** with a clean working tree.\n\n**Summary of `release-notes.md`:**\n- Collapsible left **Conversations & Folders** sidebar (`⌘\\`)\n- Collapsible right **Model Controls & Token Usage** panel (`⌥⌘\\`)\n- File attachments for text, code, PDFs, and vision images (`⌘U`)\n- Native Swift **Voice Input (`⌘L`)** & **Spoken Responses**",
+                    content: "You're on branch **main** with a clean working tree.\n\n**Summary of `release-notes.md`:**\n- Nested color-coded **Folders & `#tag` Grouping** (`⌘\\`)\n- Adaptive right **Model & Media Controls** (`⌥⌘\\`)\n- Native **Sub-Conversation Windows** & **Multi-Window (`⌘N`)**\n- **Antigravity (`agy` CLI)**, **MCP Server**, and **Media Manager (`⇧⌘I`)**",
                     thinking: "Checked the current git branch and summarized the attached Markdown file concisely.",
-                    stats: "[92 tok @ 21.4 tok/s | prompt 418 tok @ 265 tok/s]"
+                    stats: "[92 tok @ 21.4 tok/s | prompt 418 tok @ 265 tok/s]",
+                    subMessages: [
+                        PersistedChatMessage(role: .user, content: "Which tests cover the MCP image server?"),
+                        PersistedChatMessage(role: .assistant, content: "MemoryStoreTests verifies MCP initialize, tools/list, generate_image, and /v1/images/generations.")
+                    ]
                 )
             ],
             folderID: workFolder.id,
-            isPinned: true
+            isPinned: true,
+            tags: ["swift", "release", "metal"]
         )
         let s2 = SavedChatSession(
             title: "Compare Gemma 3n E4B vs Gemini 2.5 Flash",
@@ -591,19 +596,34 @@ private enum ScreenshotExporter {
                 PersistedChatMessage(role: .user, content: "Compare Gemma 3n E4B locally vs Gemini 2.5 Flash in the cloud."),
                 PersistedChatMessage(role: .assistant, content: "Gemma 3n E4B runs 100% offline on Metal; Gemini 2.5 Flash adds fast multimodal vision & large context.")
             ],
-            folderID: researchFolder.id
+            folderID: researchFolder.id,
+            tags: ["models", "benchmarks"]
         )
         let s3 = SavedChatSession(
-            title: "What is the speed of light?",
+            title: "Sunset mountain landscape art concepts",
+            createdAt: Date().addingTimeInterval(-5400),
+            updatedAt: Date().addingTimeInterval(-3000),
+            modelName: "Local: stable-diffusion-v1-5-Q4_0.gguf",
+            messages: [
+                PersistedChatMessage(role: .user, content: "Create a watercolor painting of alpine peaks at golden hour."),
+                PersistedChatMessage(role: .assistant, content: "Generated 512×512 image via Local Metal Diffusion.")
+            ],
+            folderID: mediaFolder.id,
+            tags: ["art", "metal"]
+        )
+        let s4 = SavedChatSession(
+            title: "Quick scratchpad notes",
             createdAt: Date().addingTimeInterval(-7200),
             updatedAt: Date().addingTimeInterval(-5400),
-            modelName: "Phi-4-mini-instruct-Q4_K_M.gguf",
+            modelName: "Antigravity (agy CLI)",
             messages: [
-                PersistedChatMessage(role: .user, content: "What is the speed of light?"),
-                PersistedChatMessage(role: .assistant, content: "Approximately 299,792 kilometers per second in a vacuum.")
+                PersistedChatMessage(role: .user, content: "Check the Swift build status."),
+                PersistedChatMessage(role: .assistant, content: "All 56 XCTest unit tests passed with 0 warnings.")
             ],
-            folderID: nil
+            folderID: nil,
+            tags: ["swift"]
         )
+        _ = histStore.upsertSession(s4)
         _ = histStore.upsertSession(s3)
         _ = histStore.upsertSession(s2)
         _ = histStore.upsertSession(mainSession)
@@ -630,6 +650,7 @@ private enum ScreenshotExporter {
         )
         vm.refreshHistory()
         vm.refreshMemoryFiles()
+        vm.restoreSession(mainSession)
         let demoModelURL = vm.modelsDir.appendingPathComponent("Qwen3.5-4B-Q4_K_M.gguf")
         vm.activeSelection = .local(demoModelURL)
         vm.selectedModelURL = demoModelURL
@@ -637,20 +658,6 @@ private enum ScreenshotExporter {
         vm.modelStatus = "Qwen3.5-4B-Q4_K_M.gguf (qwen35 4B Q4_K_M, ctx 4096) — Metal ready"
         vm.showSidebar = true
         vm.showInspector = true
-        vm.messages = [
-            ChatMessageItem(
-                role: .user,
-                content: "Summarize the attached notes and check my git branch.",
-                attachmentLabels: ["release-notes.md (2.4 KB)"]
-            ),
-            ChatMessageItem(role: .tool, content: "exit 0 — main (clean working tree)", toolName: "run_command"),
-            ChatMessageItem(
-                role: .assistant,
-                content: "You're on branch **main** with a clean working tree.\n\n**Summary of `release-notes.md`:**\n- Collapsible left **Conversations & Folders** sidebar (`⌘\\`)\n- Collapsible right **Model Controls & Token Usage** panel (`⌥⌘\\`)\n- File attachments for text, code, PDFs, and vision images (`⌘U`)\n- Native Swift **Voice Input (`⌘L`)** & **Spoken Responses**",
-                thinking: "Checked the current git branch and summarized the attached Markdown file concisely.",
-                stats: "[92 tok @ 21.4 tok/s | prompt 418 tok @ 265 tok/s]"
-            )
-        ]
         vm.pendingAttachments = [
             ChatAttachment(
                 filename: "architecture.pdf",
@@ -661,7 +668,7 @@ private enum ScreenshotExporter {
             )
         ]
 
-        // 1. Dark Mode 3-pane Chat Window
+        // 1. Dark Mode 3-pane Chat Window (Nested Color Folders, #Tags, Sub-chat pill, Controls)
         await renderView(
             ContentView(viewModel: vm, voice: vm.voice, externalAPIs: vm.externalAPIs, mcpStore: vm.mcpStore),
             size: NSSize(width: 1240, height: 720),
@@ -677,21 +684,93 @@ private enum ScreenshotExporter {
             to: outputDir.appendingPathComponent("localai-chat-light.png")
         )
 
-        // 3. Settings Sheet (Appearance, Voice & Audio, External APIs, External MCP, Model Downloader)
+        // 3. Media Mode Active + Inline Generated Artwork Preview + Media Manager Studio
+        let demoMediaDir = tempRoot.appendingPathComponent("demo_media")
+        let demoMediaStore = MediaLibraryStore(directory: demoMediaDir)
+        try? demoMediaStore.ensureDirectory()
+        let art1URL = demoMediaDir.appendingPathComponent("demo-sunset-peaks.png")
+        let art2URL = demoMediaDir.appendingPathComponent("demo-neon-reef.png")
+        writeDemoArtwork(to: art1URL, topColor: NSColor(calibratedRed: 0.14, green: 0.22, blue: 0.48, alpha: 1), bottomColor: NSColor(calibratedRed: 0.94, green: 0.48, blue: 0.24, alpha: 1), accent: NSColor(calibratedRed: 1.0, green: 0.86, blue: 0.45, alpha: 0.92))
+        writeDemoArtwork(to: art2URL, topColor: NSColor(calibratedRed: 0.04, green: 0.18, blue: 0.34, alpha: 1), bottomColor: NSColor(calibratedRed: 0.08, green: 0.66, blue: 0.68, alpha: 1), accent: NSColor(calibratedRed: 0.68, green: 0.38, blue: 0.95, alpha: 0.85))
+        let item1 = MediaItem(filename: art1URL.lastPathComponent, prompt: "Golden hour alpine mountain reflection, watercolor painting", backend: "Local Metal", modelName: "stable-diffusion-v1-5-Q4_0.gguf", aspectRatio: "1:1", width: 512, height: 512)
+        let item2 = MediaItem(filename: art2URL.lastPathComponent, prompt: "Bioluminescent coral reef under moonlight, digital art", backend: "MCP Server", modelName: "stable-diffusion-v1-5-Q4_0.gguf", aspectRatio: "1:1", width: 256, height: 256)
+        _ = demoMediaStore.addItem(item2)
+        _ = demoMediaStore.addItem(item1)
+
+        vm.mediaManager.store = demoMediaStore
+        vm.mediaManager.refreshLibrary()
+        vm.mediaManager.selectedItemID = item1.id
+        vm.mediaManager.selectedBackend = .localMetal
+        vm.isMediaMode = true
+        vm.pendingAttachments = []
+        vm.messages = [
+            ChatMessageItem(role: .user, content: "Golden hour alpine mountain reflection, watercolor painting"),
+            ChatMessageItem(
+                role: .assistant,
+                content: "Generated 512×512 image via **Local Metal** (`stable-diffusion-v1-5-Q4_0.gguf`). Double-click the image to open it, or manage all images in **Tools → Media → Manager (⇧⌘I)**.",
+                stats: "512×512 • 44.2s • Local Metal",
+                modelLabel: "Local: stable-diffusion-v1-5-Q4_0.gguf",
+                generatedImagePaths: [art1URL.path]
+            )
+        ]
+        await renderView(
+            ContentView(viewModel: vm, voice: vm.voice, externalAPIs: vm.externalAPIs, mcpStore: vm.mcpStore),
+            size: NSSize(width: 1240, height: 720),
+            appearance: .darkAqua,
+            to: outputDir.appendingPathComponent("localai-media-mode.png")
+        )
+
+        // 4. Media Manager Studio Window (⇧⌘I)
+        await renderView(
+            MediaManagerWindowView(media: vm.mediaManager),
+            size: NSSize(width: 1020, height: 660),
+            appearance: .darkAqua,
+            to: outputDir.appendingPathComponent("localai-media-manager.png")
+        )
+
+        // 5. Settings Sheet (Storage & Save Locations, Appearance, Voice, External APIs, MCP, Downloader)
+        vm.isMediaMode = false
         await renderView(
             SettingsSheetView(viewModel: vm, downloader: vm.downloader, voice: vm.voice, externalAPIs: vm.externalAPIs, mcpStore: vm.mcpStore),
-            size: NSSize(width: 700, height: 640),
+            size: NSSize(width: 720, height: 680),
             appearance: .darkAqua,
             to: outputDir.appendingPathComponent("localai-settings.png")
         )
 
-        // 4. Persistent Markdown Memory Manager Sheet
+        // 6. Persistent Markdown Memory Manager Sheet
         await renderView(
             MemoryManagerSheet(viewModel: vm),
             size: NSSize(width: 740, height: 520),
             appearance: .darkAqua,
             to: outputDir.appendingPathComponent("localai-memory.png")
         )
+    }
+
+    private static func writeDemoArtwork(to url: URL, topColor: NSColor, bottomColor: NSColor, accent: NSColor) {
+        let size = NSSize(width: 512, height: 512)
+        let img = NSImage(size: size)
+        img.lockFocus()
+        let grad = NSGradient(starting: bottomColor, ending: topColor)
+        grad?.draw(in: NSRect(origin: .zero, size: size), angle: 90)
+        accent.setFill()
+        NSBezierPath(ovalIn: NSRect(x: 186, y: 270, width: 140, height: 140)).fill()
+        NSColor(calibratedWhite: 0.08, alpha: 0.72).setFill()
+        let ridge = NSBezierPath()
+        ridge.move(to: NSPoint(x: 0, y: 0))
+        ridge.line(to: NSPoint(x: 0, y: 185))
+        ridge.line(to: NSPoint(x: 145, y: 295))
+        ridge.line(to: NSPoint(x: 260, y: 215))
+        ridge.line(to: NSPoint(x: 385, y: 310))
+        ridge.line(to: NSPoint(x: 512, y: 195))
+        ridge.line(to: NSPoint(x: 512, y: 0))
+        ridge.close()
+        ridge.fill()
+        img.unlockFocus()
+        if let tiff = img.tiffRepresentation,
+           let rep = NSBitmapImageRep(data: tiff),
+           let png = rep.representation(using: .png, properties: [:]) {
+            try? png.write(to: url, options: .atomic)
+        }
     }
 
     private static func renderView<V: View>(
