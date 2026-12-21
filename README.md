@@ -4,32 +4,37 @@ Native **Swift macOS GUI app (`LocalAI.app`) + cross-platform Swift CLI & MCP Se
 
 > **Full Documentation:** See the [local_ai GitHub Wiki](https://github.com/m4573rn3rd-sketch/-local_ai/wiki) for detailed guides on every GUI control, Markdown Memory, Local Tools & Safety, CLI Reference, and Building from Source.
 
-## Animated Walkthrough
+## Screenshots & Animated GIFs
 
+### Full App Walkthrough (Animated GIF)
 ![LocalAI.app Animated Walkthrough — Dark & Light Modes, Media Mode, Media Manager, Settings & Memory](docs/screenshots/localai-walkthrough.gif)
 
-## Screenshots
+### 3-Pane Workspace — Dark & Light Mode (`⇧⌘D`) (Animated GIF)
+![LocalAI.app Dark and Light Mode 3-Pane Workspace](docs/screenshots/localai-themes.gif)
+
+### Media Generation Mode & Media Manager Studio (`⇧⌘I`) (Animated GIF)
+![LocalAI.app Media Generation Mode and Media Manager](docs/screenshots/localai-media-workflow.gif)
 
 ### Native macOS App (`LocalAI.app` — Dark Mode, 3-Pane Workspace)
-![LocalAI.app Dark Mode 3-Pane Workspace](docs/screenshots/localai-chat.png)
+![LocalAI.app Dark Mode 3-Pane Workspace](docs/screenshots/localai-chat.gif)
 
 ### Native macOS App (`LocalAI.app` — Light Mode)
-![LocalAI.app Light Mode](docs/screenshots/localai-chat-light.png)
+![LocalAI.app Light Mode](docs/screenshots/localai-chat-light.gif)
 
 ### Media Generation Mode — Inline Artwork & Adaptive Media Controls
-![LocalAI.app Media Generation Mode](docs/screenshots/localai-media-mode.png)
+![LocalAI.app Media Generation Mode](docs/screenshots/localai-media-mode.gif)
 
 ### Media Manager Studio (`Tools → Media → Manager…` / `⇧⌘I`)
-![LocalAI Media Manager Studio](docs/screenshots/localai-media-manager.png)
+![LocalAI Media Manager Studio](docs/screenshots/localai-media-manager.gif)
 
 ### Settings — Appearance, Storage Locations, Voice, External APIs, MCP & Model Downloader (`⌘,`)
-![LocalAI Settings, Storage Locations, Voice & External APIs](docs/screenshots/localai-settings.png)
+![LocalAI Settings, Storage Locations, Voice & External APIs](docs/screenshots/localai-settings.gif)
 
 ### Persistent Markdown (`.md`) Memory Manager (`⌘M`)
-![LocalAI Markdown Memory Manager](docs/screenshots/localai-memory.png)
+![LocalAI Markdown Memory Manager](docs/screenshots/localai-memory.gif)
 
 ### Command Line Interface (`local-ai`)
-![local-ai CLI with Markdown Memory](docs/screenshots/localai-cli.png)
+![local-ai CLI with Markdown Memory](docs/screenshots/localai-cli.gif)
 
 ## Features
 
