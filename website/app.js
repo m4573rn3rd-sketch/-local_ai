@@ -1,0 +1,166 @@
+const GALLERY_ITEMS = [
+  {
+    id: "walkthrough",
+    label: "Full Walkthrough (GIF)",
+    src: "/assets/localai-walkthrough.gif",
+    caption: "Animated tour of LocalAI.app — Dark & Light modes, Media Mode, Media Manager, Settings, and Memory."
+  },
+  {
+    id: "themes",
+    label: "Dark & Light Mode (GIF)",
+    src: "/assets/localai-themes.gif",
+    caption: "Collapsible 3-pane workspace with nested color-coded folders, #tag grouping, and instant Light/Dark switching (⇧⌘D)."
+  },
+  {
+    id: "media",
+    label: "Media Mode & Studio (GIF)",
+    src: "/assets/localai-media-workflow.gif",
+    caption: "One-click Media Mode toggle for inline image generation + dedicated Media Manager studio (⇧⌘I)."
+  },
+  {
+    id: "settings",
+    label: "Settings & Storage",
+    src: "/assets/localai-settings.gif",
+    caption: "Configure custom save folders, Voice & Mic, External APIs (Gemini/ChatGPT/Claude), Antigravity (agy), MCP, and GGUF downloads (⌘,)."
+  },
+  {
+    id: "memory",
+    label: "Markdown Memory",
+    src: "/assets/localai-memory.gif",
+    caption: "Human-readable persistent MEMORY.md and topic .md files auto-recalled across GUI and CLI sessions (⌘M)."
+  },
+  {
+    id: "cli",
+    label: "CLI Terminal",
+    src: "/assets/localai-cli.gif",
+    caption: "In-process Metal terminal chat, confirmation-gated tools, MCP server (--serve-mcp), and Swift Web Server (--serve-web)."
+  }
+];
+
+function initTheme() {
+  const root = document.documentElement;
+  const saved = localStorage.getItem("localai-theme");
+  if (saved === "light" || saved === "dark") {
+    root.setAttribute("data-theme", saved);
+  }
+  const btn = document.getElementById("theme-toggle");
+  if (!btn) return;
+
+  const syncLabel = () => {
+    const isLight = root.getAttribute("data-theme") === "light";
+    btn.textContent = isLight ? "Dark Mode" : "Light Mode";
+  };
+  syncLabel();
+
+  btn.addEventListener("click", () => {
+    const next = root.getAttribute("data-theme") === "light" ? "dark" : "light";
+    root.setAttribute("data-theme", next);
+    localStorage.setItem("localai-theme", next);
+    syncLabel();
+  });
+}
+
+function initGallery() {
+  const tabsEl = document.getElementById("gallery-tabs");
+  const imgEl = document.getElementById("gallery-img");
+  const capEl = document.getElementById("gallery-caption");
+  const stageEl = document.getElementById("gallery-stage");
+  const lightbox = document.getElementById("lightbox");
+  const lightboxImg = document.getElementById("lightbox-img");
+  const lightboxClose = document.getElementById("lightbox-close");
+
+  if (!tabsEl || !imgEl || !capEl) return;
+
+  let active = GALLERY_ITEMS[0];
+
+  const render = (item) => {
+    active = item;
+    imgEl.src = item.src;
+    imgEl.alt = item.label;
+    capEl.textContent = item.caption;
+    tabsEl.querySelectorAll(".tab-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.id === item.id);
+    });
+  };
+
+  GALLERY_ITEMS.forEach((item) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "tab-btn";
+    btn.dataset.id = item.id;
+    btn.textContent = item.label;
+    btn.addEventListener("click", () => render(item));
+    tabsEl.appendChild(btn);
+  });
+
+  render(GALLERY_ITEMS[0]);
+
+  if (stageEl && lightbox && lightboxImg) {
+    stageEl.addEventListener("click", () => {
+      lightboxImg.src = active.src;
+      lightboxImg.alt = active.label;
+      lightbox.classList.add("open");
+    });
+    const close = () => lightbox.classList.remove("open");
+    if (lightboxClose) lightboxClose.addEventListener("click", close);
+    lightbox.addEventListener("click", (e) => {
+      if (e.target === lightbox) close();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") close();
+    });
+  }
+}
+
+function initControlsFilter() {
+  const input = document.getElementById("controls-search");
+  const rows = Array.from(document.querySelectorAll("#controls-table tbody tr"));
+  if (!input || rows.length === 0) return;
+
+  input.addEventListener("input", () => {
+    const q = input.value.trim().toLowerCase();
+    rows.forEach((row) => {
+      const match = !q || row.textContent.toLowerCase().includes(q);
+      row.style.display = match ? "" : "none";
+    });
+  });
+}
+
+function initCopyButtons() {
+  document.querySelectorAll(".copy-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const targetId = btn.dataset.copy;
+      const codeEl = document.getElementById(targetId);
+      if (!codeEl) return;
+      try {
+        await navigator.clipboard.writeText(codeEl.textContent.trim());
+        const prev = btn.textContent;
+        btn.textContent = "Copied!";
+        setTimeout(() => { btn.textContent = prev; }, 1400);
+      } catch {
+        btn.textContent = "Select & Copy";
+      }
+    });
+  });
+}
+
+async function checkServerHealth() {
+  const el = document.getElementById("server-health");
+  if (!el) return;
+  try {
+    const res = await fetch("/_health");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    el.textContent = `${data.server} v${data.version} • online`;
+  } catch {
+    el.textContent = "local-ai-webserver • static mode";
+  }
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  initTheme();
+  initGallery();
+  initControlsFilter();
+  initCopyButtons();
+  checkServerHealth();
+});
