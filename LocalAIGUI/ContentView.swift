@@ -310,26 +310,6 @@ struct ContentView: View {
                     HelpSheetView(viewModel: viewModel)
                 }
         }
-        .background {
-            EmptyView()
-                .sheet(
-                    isPresented: Binding(
-                        get: { viewModel.activeSubchatParentID != nil },
-                        set: { isOpen in
-                            if !isOpen {
-                                viewModel.closeSubchat()
-                            }
-                        }
-                    )
-                ) {
-                    SubConversationSheet(
-                        viewModel: viewModel,
-                        voice: voice,
-                        externalAPIs: externalAPIs,
-                        mcpStore: mcpStore
-                    )
-                }
-        }
     }
 
     private var statusBar: some View {
@@ -388,14 +368,23 @@ struct ContentView: View {
                     } else {
                         ForEach(viewModel.messages) { msg in
                             let isStreamingThis = viewModel.isGenerating && msg.id == viewModel.messages.last?.id
+                            let isSubRunning = viewModel.isSubchatGenerating && viewModel.runningSubchatParentID == msg.id
                             MessageBubble(
                                 item: msg,
                                 isStreaming: isStreamingThis,
+                                isSubchatRunning: isSubRunning,
                                 onSpeak: { text in
                                     voice.speakText(text)
                                 },
                                 onOpenSubchat: msg.role == .assistant && !msg.content.isEmpty ? {
                                     viewModel.openSubchat(for: msg.id)
+                                    openWindow(
+                                        id: "subchat-window",
+                                        value: SubchatWindowRequest(
+                                            windowID: viewModel.windowID,
+                                            parentMessageID: msg.id
+                                        )
+                                    )
                                 } : nil
                             )
                             .id(msg.id)
@@ -691,6 +680,7 @@ private struct InlineGeneratedImagesView: View {
 private struct MessageBubble: View {
     let item: ChatMessageItem
     var isStreaming: Bool = false
+    var isSubchatRunning: Bool = false
     var onSpeak: ((String) -> Void)? = nil
     var onOpenSubchat: (() -> Void)? = nil
     @State private var showThinking = false
@@ -789,19 +779,29 @@ private struct MessageBubble: View {
                                     let subCount = item.subMessages.filter { $0.role == .user || ($0.role == .assistant && !$0.content.isEmpty) }.count
                                     Button(action: onOpenSubchat) {
                                         HStack(spacing: 3) {
-                                            Image(systemName: "bubble.left.and.bubble.right")
-                                                .font(.caption2)
-                                            Text(subCount > 0 ? "\(subCount) sub-chat" : "Sub-chat")
+                                            if isSubchatRunning {
+                                                ProgressView()
+                                                    .controlSize(.mini)
+                                                    .scaleEffect(0.7)
+                                            } else {
+                                                Image(systemName: "bubble.left.and.bubble.right")
+                                                    .font(.caption2)
+                                            }
+                                            Text(isSubchatRunning ? "Sub-chat running…" : (subCount > 0 ? "\(subCount) sub-chat" : "Sub-chat"))
                                                 .font(.caption2.weight(.medium))
                                         }
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
-                                        .background(subCount > 0 ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.10))
-                                        .foregroundStyle(subCount > 0 ? Color.accentColor : .secondary)
+                                        .background(
+                                            isSubchatRunning
+                                                ? Color.orange.opacity(0.22)
+                                                : (subCount > 0 ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.10))
+                                        )
+                                        .foregroundStyle(isSubchatRunning ? Color.orange : (subCount > 0 ? Color.accentColor : .secondary))
                                         .clipShape(Capsule())
                                     }
                                     .buttonStyle(.plain)
-                                    .help("Double-click response or click to open a sub-conversation within full chat context")
+                                    .help("Double-click response or click to open a resizable Sub-Conversation window")
                                 }
                                 if let onSpeak, !item.content.isEmpty {
                                     Button {
@@ -4401,12 +4401,35 @@ private struct CapabilityBadge: View {
     }
 }
 
-private struct SubConversationSheet: View {
+struct SubchatWindowRequest: Codable, Hashable {
+    let windowID: UUID
+    let parentMessageID: UUID
+}
+
+/// Native resizable, minimizable, and maximizable macOS window for a threaded Sub-Conversation.
+/// Closing this window returns focus to the main chat while allowing any active sub-chat work to keep running in the background.
+struct SubConversationWindowView: View {
+    let parentMessageID: UUID
     @ObservedObject var viewModel: ChatViewModel
     @ObservedObject var voice: VoiceController
     @ObservedObject var externalAPIs: ExternalAPISettingsStore
     @ObservedObject var mcpStore: MCPSettingsStore
+    var onReturnToMain: () -> Void = {}
+
+    @Environment(\.dismiss) private var dismiss
     @State private var showParentFull = false
+
+    private var parentMessage: ChatMessageItem? {
+        viewModel.subchatParent(for: parentMessageID)
+    }
+
+    private var subMessages: [ChatMessageItem] {
+        viewModel.subchatMessages(for: parentMessageID)
+    }
+
+    private var isThisSubchatRunning: Bool {
+        viewModel.isSubchatGenerating && viewModel.runningSubchatParentID == parentMessageID
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -4463,9 +4486,11 @@ private struct SubConversationSheet: View {
                 .frame(maxWidth: 210)
                 .help("Switch model for this sub-conversation (keeps full context)")
 
-                if !viewModel.activeSubchatMessages.isEmpty {
+                if !subMessages.isEmpty {
                     Button {
-                        viewModel.promoteSubchatToMain()
+                        viewModel.promoteSubchatToMain(for: parentMessageID)
+                        onReturnToMain()
+                        dismiss()
                     } label: {
                         Label("Add Recap to Main", systemImage: "arrow.uturn.left.circle")
                             .font(.caption)
@@ -4475,7 +4500,7 @@ private struct SubConversationSheet: View {
                     .help("Insert a summary of this sub-conversation into the main chat")
 
                     Button(role: .destructive) {
-                        viewModel.clearSubchat()
+                        viewModel.clearSubchat(for: parentMessageID)
                     } label: {
                         Image(systemName: "trash")
                     }
@@ -4484,12 +4509,14 @@ private struct SubConversationSheet: View {
                     .help("Clear this sub-conversation")
                 }
 
-                Button("Done") {
-                    viewModel.closeSubchat()
+                Button("Return to Main") {
+                    viewModel.dismissSubchatWindow(for: parentMessageID)
+                    onReturnToMain()
+                    dismiss()
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-                .keyboardShortcut(.cancelAction)
+                .help("Close this window and return to the main chat (any running task continues in the background)")
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
@@ -4498,7 +4525,7 @@ private struct SubConversationSheet: View {
             Divider()
 
             // Anchored parent response
-            if let parent = viewModel.activeSubchatParent {
+            if let parent = parentMessage {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
                         Label("Anchored Response", systemImage: "pin.fill")
@@ -4540,24 +4567,24 @@ private struct SubConversationSheet: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
-                        if viewModel.activeSubchatMessages.isEmpty {
+                        if subMessages.isEmpty {
                             VStack(spacing: 8) {
                                 Image(systemName: "text.bubble")
                                     .font(.system(size: 30))
                                     .foregroundStyle(.secondary)
                                 Text("Ask a follow-up about this response")
                                     .font(.subheadline.weight(.semibold))
-                                Text("The AI sees the entire main conversation plus this anchored response, without cluttering your main chat.")
+                                Text("The AI sees the entire main conversation plus this anchored response. You can minimize, maximize, or close this window anytime — active tasks keep running in the background.")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .multilineTextAlignment(.center)
-                                    .frame(maxWidth: 420)
+                                    .frame(maxWidth: 440)
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.top, 56)
                         } else {
-                            ForEach(viewModel.activeSubchatMessages) { subMsg in
-                                let isStreamingSub = viewModel.isSubchatGenerating && subMsg.id == viewModel.activeSubchatMessages.last?.id
+                            ForEach(subMessages) { subMsg in
+                                let isStreamingSub = isThisSubchatRunning && subMsg.id == subMessages.last?.id
                                 MessageBubble(
                                     item: subMsg,
                                     isStreaming: isStreamingSub,
@@ -4569,15 +4596,15 @@ private struct SubConversationSheet: View {
                     }
                     .padding(16)
                 }
-                .onChange(of: viewModel.activeSubchatMessages.count) {
-                    if let last = viewModel.activeSubchatMessages.last {
+                .onChange(of: subMessages.count) {
+                    if let last = subMessages.last {
                         withAnimation(.easeOut(duration: 0.15)) {
                             proxy.scrollTo(last.id, anchor: .bottom)
                         }
                     }
                 }
-                .onChange(of: viewModel.activeSubchatMessages.last?.content) {
-                    if let last = viewModel.activeSubchatMessages.last {
+                .onChange(of: subMessages.last?.content) {
+                    if let last = subMessages.last {
                         proxy.scrollTo(last.id, anchor: .bottom)
                     }
                 }
@@ -4600,7 +4627,7 @@ private struct SubConversationSheet: View {
                 TextField("Ask a follow-up inside this sub-conversation…", text: $viewModel.subchatInputText)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit {
-                        viewModel.sendSubchatMessage()
+                        viewModel.sendSubchatMessage(for: parentMessageID)
                     }
                     .disabled(viewModel.isSubchatGenerating || viewModel.isLoadingModel)
 
@@ -4614,7 +4641,7 @@ private struct SubConversationSheet: View {
                     .tint(.red)
                 } else {
                     Button {
-                        viewModel.sendSubchatMessage()
+                        viewModel.sendSubchatMessage(for: parentMessageID)
                     } label: {
                         Label("Send", systemImage: "paperplane.fill")
                     }
@@ -4629,6 +4656,14 @@ private struct SubConversationSheet: View {
             .padding(12)
             .background(.bar)
         }
-        .frame(minWidth: 700, idealWidth: 760, minHeight: 540, idealHeight: 620)
+        .frame(minWidth: 540, minHeight: 440)
+        .onAppear {
+            viewModel.activeSubchatParentID = parentMessageID
+        }
+        .onDisappear {
+            // Keep any running sub-chat task going in the background and return focus to main chat!
+            viewModel.dismissSubchatWindow(for: parentMessageID)
+            onReturnToMain()
+        }
     }
 }
