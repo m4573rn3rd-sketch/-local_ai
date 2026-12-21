@@ -2412,6 +2412,8 @@ struct ConversationSidebarView: View {
 
     @State private var editingFolder: ConversationFolder? = nil
     @State private var renamingSession: SavedChatSession? = nil
+    @State private var collapsedFolderIDs: Set<UUID> = []
+    @State private var isUnfiledCollapsed: Bool = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -2615,9 +2617,11 @@ struct ConversationSidebarView: View {
 
             Divider()
 
-            // 4. Conversation List
+            // 4. Conversation List (Nested under Folders)
             let items = viewModel.filteredSessions
-            if items.isEmpty {
+            let hasFolders = !viewModel.folders.isEmpty
+            let isSearching = !viewModel.sidebarSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if items.isEmpty && !(viewModel.selectedFolderFilter == .all && hasFolders && !isSearching) {
                 VStack(spacing: 8) {
                     Image(systemName: "bubble.left.and.bubble.right")
                         .font(.title2)
@@ -2641,77 +2645,143 @@ struct ConversationSidebarView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 4) {
-                        ForEach(items) { session in
-                            let isActive = session.id == viewModel.currentSessionID
-                            let folderBadge = viewModel.selectedFolderFilter == .all
-                                ? viewModel.folderName(for: session.folderID)
-                                : nil
-                            let folderBadgeColor = viewModel.selectedFolderFilter == .all
-                                ? folderTintColor(from: viewModel.folderColorHex(for: session.folderID))
-                                : nil
-
-                            SidebarSessionRow(
-                                session: session,
-                                isActive: isActive,
-                                folderBadge: folderBadge,
-                                folderBadgeColor: folderBadgeColor,
-                                onSelect: { viewModel.restoreSession(session) }
-                            )
-                            .draggable(session.id.uuidString)
-                            .contextMenu {
-                                Menu("Move to Folder") {
-                                    Button {
-                                        viewModel.moveSession(id: session.id, toFolder: nil)
-                                    } label: {
-                                        HStack {
-                                            Label("Unfiled", systemImage: "tray")
-                                            if session.folderID == nil { Image(systemName: "checkmark") }
-                                        }
+                    LazyVStack(alignment: .leading, spacing: 6) {
+                        switch viewModel.selectedFolderFilter {
+                        case .all where hasFolders:
+                            // Show every folder with its conversations nested cleanly underneath
+                            ForEach(viewModel.folders) { folder in
+                                let folderSessions = items.filter { $0.folderID == folder.id }
+                                if !isSearching || !folderSessions.isEmpty {
+                                    let tint = folderTintColor(from: folder.colorHex)
+                                    let isExpanded = !collapsedFolderIDs.contains(folder.id) || isSearching
+                                    SidebarFolderSectionHeader(
+                                        title: folder.name,
+                                        icon: folder.icon,
+                                        count: folderSessions.count,
+                                        tintColor: tint,
+                                        isExpanded: isExpanded,
+                                        onToggle: {
+                                            withAnimation(.easeInOut(duration: 0.14)) {
+                                                if collapsedFolderIDs.contains(folder.id) {
+                                                    collapsedFolderIDs.remove(folder.id)
+                                                } else {
+                                                    collapsedFolderIDs.insert(folder.id)
+                                                }
+                                            }
+                                        },
+                                        onNewChat: { viewModel.clearConversation(inFolder: folder.id) },
+                                        onDoubleClick: { editingFolder = folder },
+                                        onDropSessionID: { id in viewModel.moveSession(id: id, toFolder: folder.id) }
+                                    )
+                                    .contextMenu {
+                                        folderContextMenu(folder)
                                     }
-                                    if !viewModel.folders.isEmpty {
-                                        Divider()
-                                        ForEach(viewModel.folders) { folder in
-                                            Button {
-                                                viewModel.moveSession(id: session.id, toFolder: folder.id)
-                                            } label: {
-                                                HStack {
-                                                    Label(folder.name, systemImage: folder.icon)
-                                                    if session.folderID == folder.id { Image(systemName: "checkmark") }
+
+                                    if isExpanded {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            if folderSessions.isEmpty {
+                                                Text("No chats yet — drag a chat here or click +")
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.tertiary)
+                                                    .padding(.horizontal, 8)
+                                                    .padding(.vertical, 4)
+                                            } else {
+                                                ForEach(folderSessions) { session in
+                                                    sessionRowView(session, showFolderBadge: false)
                                                 }
                                             }
                                         }
+                                        .padding(.leading, 14)
+                                        .overlay(alignment: .leading) {
+                                            Rectangle()
+                                                .fill((tint ?? Color.accentColor).opacity(0.40))
+                                                .frame(width: 2)
+                                                .padding(.leading, 6)
+                                                .padding(.vertical, 2)
+                                        }
                                     }
                                 }
+                            }
 
-                                Button {
-                                    viewModel.togglePinSession(id: session.id)
-                                } label: {
-                                    Label(session.isPinned ? "Unpin" : "Pin to Top", systemImage: session.isPinned ? "pin.slash" : "pin")
+                            // Unfiled conversations grouped cleanly underneath
+                            let unfiledSessions = items.filter { s in
+                                s.folderID == nil || !viewModel.folders.contains(where: { $0.id == s.folderID })
+                            }
+                            if !unfiledSessions.isEmpty {
+                                let unfiledExpanded = !isUnfiledCollapsed || isSearching
+                                SidebarFolderSectionHeader(
+                                    title: "Unfiled",
+                                    icon: "tray",
+                                    count: unfiledSessions.count,
+                                    tintColor: nil,
+                                    isExpanded: unfiledExpanded,
+                                    onToggle: {
+                                        withAnimation(.easeInOut(duration: 0.14)) {
+                                            isUnfiledCollapsed.toggle()
+                                        }
+                                    },
+                                    onNewChat: { viewModel.clearConversation(inFolder: nil) },
+                                    onDoubleClick: nil,
+                                    onDropSessionID: { id in viewModel.moveSession(id: id, toFolder: nil) }
+                                )
+
+                                if unfiledExpanded {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        ForEach(unfiledSessions) { session in
+                                            sessionRowView(session, showFolderBadge: false)
+                                        }
+                                    }
+                                    .padding(.leading, 14)
+                                    .overlay(alignment: .leading) {
+                                        Rectangle()
+                                            .fill(Color.secondary.opacity(0.28))
+                                            .frame(width: 2)
+                                            .padding(.leading, 6)
+                                            .padding(.vertical, 2)
+                                    }
+                                }
+                            }
+
+                        case .folder(let fid):
+                            if let folder = viewModel.folders.first(where: { $0.id == fid }) {
+                                let tint = folderTintColor(from: folder.colorHex)
+                                SidebarFolderSectionHeader(
+                                    title: folder.name,
+                                    icon: folder.icon,
+                                    count: items.count,
+                                    tintColor: tint,
+                                    isExpanded: true,
+                                    onToggle: {},
+                                    onNewChat: { viewModel.clearConversation(inFolder: folder.id) },
+                                    onDoubleClick: { editingFolder = folder },
+                                    onDropSessionID: { id in viewModel.moveSession(id: id, toFolder: folder.id) }
+                                )
+                                .contextMenu {
+                                    folderContextMenu(folder)
                                 }
 
-                                Button {
-                                    renamingSession = session
-                                } label: {
-                                    Label("Rename…", systemImage: "pencil")
+                                VStack(alignment: .leading, spacing: 4) {
+                                    ForEach(items) { session in
+                                        sessionRowView(session, showFolderBadge: false)
+                                    }
                                 }
-
-                                Button {
-                                    viewModel.exportConversationPanel(
-                                        messagesToExport: session.messages,
-                                        defaultTitle: session.title
-                                    )
-                                } label: {
-                                    Label("Export…", systemImage: "square.and.arrow.up")
+                                .padding(.leading, 14)
+                                .overlay(alignment: .leading) {
+                                    Rectangle()
+                                        .fill((tint ?? Color.accentColor).opacity(0.40))
+                                        .frame(width: 2)
+                                        .padding(.leading, 6)
+                                        .padding(.vertical, 2)
                                 }
-
-                                Divider()
-
-                                Button(role: .destructive) {
-                                    viewModel.deleteSavedSession(id: session.id)
-                                } label: {
-                                    Label("Delete", systemImage: "trash")
+                            } else {
+                                ForEach(items) { session in
+                                    sessionRowView(session, showFolderBadge: false)
                                 }
+                            }
+
+                        default:
+                            ForEach(items) { session in
+                                sessionRowView(session, showFolderBadge: false)
                             }
                         }
                     }
@@ -2770,6 +2840,127 @@ struct ConversationSidebarView: View {
         .sheet(item: $renamingSession) { session in
             RenameSessionSheet(initialTitle: session.title) { newTitle in
                 viewModel.renameSession(id: session.id, title: newTitle)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func folderContextMenu(_ folder: ConversationFolder) -> some View {
+        Button {
+            viewModel.clearConversation(inFolder: folder.id)
+        } label: {
+            Label("New Chat in \"\(folder.name)\"", systemImage: "square.and.pencil")
+        }
+        Button {
+            editingFolder = folder
+        } label: {
+            Label("Rename & Edit Tab…", systemImage: "pencil")
+        }
+        Menu {
+            Button {
+                viewModel.setFolderColor(id: folder.id, colorHex: nil)
+            } label: {
+                HStack {
+                    Text("Default Accent")
+                    if folder.colorHex == nil { Image(systemName: "checkmark") }
+                }
+            }
+            Divider()
+            ForEach(FolderTabColorPreset.presets) { preset in
+                Button {
+                    viewModel.setFolderColor(id: folder.id, colorHex: preset.hex)
+                } label: {
+                    HStack {
+                        Text(preset.name)
+                        if folder.colorHex?.uppercased() == preset.hex.uppercased() {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+            }
+            Divider()
+            Button("Custom Color…") {
+                editingFolder = folder
+            }
+        } label: {
+            Label("Tab Color", systemImage: "paintpalette")
+        }
+        Divider()
+        Button(role: .destructive) {
+            viewModel.deleteFolder(id: folder.id)
+        } label: {
+            Label("Delete Folder (Keep Chats)", systemImage: "trash")
+        }
+    }
+
+    @ViewBuilder
+    private func sessionRowView(_ session: SavedChatSession, showFolderBadge: Bool) -> some View {
+        let isActive = session.id == viewModel.currentSessionID
+        let folderBadge = showFolderBadge ? viewModel.folderName(for: session.folderID) : nil
+        let folderBadgeColor = showFolderBadge
+            ? folderTintColor(from: viewModel.folderColorHex(for: session.folderID))
+            : nil
+
+        SidebarSessionRow(
+            session: session,
+            isActive: isActive,
+            folderBadge: folderBadge,
+            folderBadgeColor: folderBadgeColor,
+            onSelect: { viewModel.restoreSession(session) }
+        )
+        .draggable(session.id.uuidString)
+        .contextMenu {
+            Menu("Move to Folder") {
+                Button {
+                    viewModel.moveSession(id: session.id, toFolder: nil)
+                } label: {
+                    HStack {
+                        Label("Unfiled", systemImage: "tray")
+                        if session.folderID == nil { Image(systemName: "checkmark") }
+                    }
+                }
+                if !viewModel.folders.isEmpty {
+                    Divider()
+                    ForEach(viewModel.folders) { folder in
+                        Button {
+                            viewModel.moveSession(id: session.id, toFolder: folder.id)
+                        } label: {
+                            HStack {
+                                Label(folder.name, systemImage: folder.icon)
+                                if session.folderID == folder.id { Image(systemName: "checkmark") }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Button {
+                viewModel.togglePinSession(id: session.id)
+            } label: {
+                Label(session.isPinned ? "Unpin" : "Pin to Top", systemImage: session.isPinned ? "pin.slash" : "pin")
+            }
+
+            Button {
+                renamingSession = session
+            } label: {
+                Label("Rename…", systemImage: "pencil")
+            }
+
+            Button {
+                viewModel.exportConversationPanel(
+                    messagesToExport: session.messages,
+                    defaultTitle: session.title
+                )
+            } label: {
+                Label("Export…", systemImage: "square.and.arrow.up")
+            }
+
+            Divider()
+
+            Button(role: .destructive) {
+                viewModel.deleteSavedSession(id: session.id)
+            } label: {
+                Label("Delete", systemImage: "trash")
             }
         }
     }
@@ -2888,6 +3079,95 @@ private struct FolderTabPill: View {
             return true
         } isTargeted: { targeted in
             isDropTargeted = acceptsDrop && targeted
+        }
+    }
+}
+
+private struct SidebarFolderSectionHeader: View {
+    let title: String
+    let icon: String
+    let count: Int
+    let tintColor: Color?
+    let isExpanded: Bool
+    let onToggle: () -> Void
+    let onNewChat: () -> Void
+    let onDoubleClick: (() -> Void)?
+    let onDropSessionID: (UUID) -> Void
+
+    @State private var isDropTargeted = false
+
+    private var accent: Color {
+        tintColor ?? Color.accentColor
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 10)
+
+            Image(systemName: icon)
+                .font(.caption)
+                .foregroundStyle(tintColor ?? .secondary)
+
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+
+            Text("\(count)")
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
+                .background((tintColor ?? Color.secondary).opacity(0.16))
+                .clipShape(Capsule())
+
+            Spacer(minLength: 4)
+
+            Button(action: onNewChat) {
+                Image(systemName: "plus")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("New chat inside \(title)")
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 7)
+                .fill(
+                    isDropTargeted
+                        ? accent.opacity(0.32)
+                        : (tintColor?.opacity(0.12) ?? Color.secondary.opacity(0.08))
+                )
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7)
+                .stroke(
+                    isDropTargeted ? accent : (tintColor?.opacity(0.35) ?? Color.clear),
+                    lineWidth: isDropTargeted ? 1.5 : 1.0
+                )
+        )
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) {
+            if let onDoubleClick {
+                onDoubleClick()
+            } else {
+                onToggle()
+            }
+        }
+        .onTapGesture(count: 1) {
+            onToggle()
+        }
+        .dropDestination(for: String.self) { items, _ in
+            guard let first = items.first, let uuid = UUID(uuidString: first) else { return false }
+            onDropSessionID(uuid)
+            return true
+        } isTargeted: { targeted in
+            isDropTargeted = targeted
         }
     }
 }

@@ -599,8 +599,8 @@ enum AIImageGenerator {
         case .mcpServer:
             let dims = scaledDimensions(for: aspectRatio, base: mcpBaseResolution)
             let areaFactor = Double(dims.width * dims.height) / (256.0 * 256.0)
-            // Remote CPU/edge host estimate (~4s load + ~3.5s/step at 256x256 scaled by pixel area)
-            return max(10.0, 4.0 + Double(clampedSteps) * 3.5 * areaFactor)
+            // Calibrated against ARM64 CPU edge host (~9s load + ~15s/step at 256x256 scaled by pixel area)
+            return max(15.0, 9.0 + Double(clampedSteps) * 15.0 * areaFactor)
         }
     }
 
@@ -701,8 +701,8 @@ final class MediaManagerViewModel: NSObject, ObservableObject, URLSessionDownloa
     @Published var selectedAspectRatio: ImageAspectRatio = .square
     @Published var localSteps: Double = 16
     @Published var selectedMCPServerID: UUID? = nil
-    @Published var mcpSteps: Double = 8
-    @Published var mcpResolution: Int = 384
+    @Published var mcpSteps: Double = 6
+    @Published var mcpResolution: Int = 256
     @Published var availableLocalModels: [URL] = []
     @Published var selectedLocalModelURL: URL? = nil
     @Published var isGenerating: Bool = false

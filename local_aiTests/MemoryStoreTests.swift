@@ -866,12 +866,13 @@ final class MemoryStoreTests: XCTestCase {
         XCTAssertFalse(mediaVM.selectedBackend.isCloud)
         XCTAssertEqual(mediaVM.availableMCPServers.count, 1)
 
-        // 4. Image generation ETA estimator
+        // 4. Image generation ETA estimator & long-running MCP URLSession timeout
         let localETA = AIImageGenerator.estimateGenerationSeconds(backend: .localMetal, aspectRatio: .square, steps: 16)
         let cloudETA = AIImageGenerator.estimateGenerationSeconds(backend: .nanoBanana3, aspectRatio: .square, steps: 16)
-        let mcpETA = AIImageGenerator.estimateGenerationSeconds(backend: .mcpServer, aspectRatio: .square, steps: 8, mcpBaseResolution: 256)
+        let mcpETA = AIImageGenerator.estimateGenerationSeconds(backend: .mcpServer, aspectRatio: .square, steps: 6, mcpBaseResolution: 256)
         XCTAssertGreaterThan(localETA, cloudETA)
-        XCTAssertGreaterThan(mcpETA, 10.0)
+        XCTAssertGreaterThanOrEqual(mcpETA, 90.0)
+        XCTAssertGreaterThanOrEqual(MCPClient.longRunningSession.configuration.timeoutIntervalForRequest, 900)
         XCTAssertTrue(AIImageGenerator.formatETA(elapsed: 12, estimatedTotal: 47).contains("35s left"))
         XCTAssertTrue(AIImageGenerator.formatETA(elapsed: 50, estimatedTotal: 47).contains("Finishing up"))
 

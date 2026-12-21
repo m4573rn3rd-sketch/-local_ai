@@ -131,6 +131,15 @@ final class MCPSettingsStore: ObservableObject {
 
 /// Native Swift Streamable-HTTP MCP (Model Context Protocol, JSON-RPC 2.0) client + streaming chat client.
 enum MCPClient {
+    /// Dedicated URLSession for long-running remote MCP inference & CPU image diffusion (15-minute idle/resource timeout
+    /// instead of `URLSession.shared`'s 60-second request idle timeout).
+    static let longRunningSession: URLSession = {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 900
+        cfg.timeoutIntervalForResource = 900
+        return URLSession(configuration: cfg)
+    }()
+
     static func normalizeEndpoints(from rawURL: String) -> (mcpURL: URL, baseURL: URL)? {
         let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
@@ -387,7 +396,7 @@ enum MCPClient {
         let bytes: URLSession.AsyncBytes
         let response: URLResponse
         do {
-            (bytes, response) = try await URLSession.shared.bytes(for: req)
+            (bytes, response) = try await longRunningSession.bytes(for: req)
         } catch {
             throw friendlyNetworkError(error, url: chatURL)
         }
@@ -603,7 +612,7 @@ enum MCPClient {
         let genURL = endpoints.baseURL.appendingPathComponent("v1/images/generations")
         var req = URLRequest(url: genURL)
         req.httpMethod = "POST"
-        req.timeoutInterval = 300
+        req.timeoutInterval = 900
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if !server.apiKey.isEmpty {
             req.setValue("Bearer \(server.apiKey)", forHTTPHeaderField: "Authorization")
@@ -625,7 +634,7 @@ enum MCPClient {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await URLSession.shared.data(for: req)
+            (data, response) = try await longRunningSession.data(for: req)
         } catch {
             throw friendlyNetworkError(error, url: genURL)
         }
@@ -644,7 +653,7 @@ enum MCPClient {
                 method: "tools/call",
                 params: ["name": "generate_image", "arguments": args]
             )
-            let rpcRes = try await sendJSONRPC(url: endpoints.mcpURL, apiKey: server.apiKey, payload: rpcPayload, timeout: 300)
+            let rpcRes = try await sendJSONRPC(url: endpoints.mcpURL, apiKey: server.apiKey, payload: rpcPayload, timeout: 900)
             if let blocks = rpcRes["content"] as? [[String: Any]],
                let imgBlock = blocks.first(where: { ($0["type"] as? String) == "image" }),
                let b64 = imgBlock["data"] as? String,
@@ -704,10 +713,11 @@ enum MCPClient {
         }
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
+        let session = (timeout > 60) ? longRunningSession : URLSession.shared
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await URLSession.shared.data(for: req)
+            (data, response) = try await session.data(for: req)
         } catch {
             throw friendlyNetworkError(error, url: url)
         }
