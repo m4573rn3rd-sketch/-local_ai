@@ -110,6 +110,8 @@ final class LinuxCoreTests: XCTestCase {
             .write(to: tmp.appendingPathComponent("main.js"), atomically: true, encoding: .utf8)
         try "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"10\" height=\"10\"/></svg>"
             .write(to: tmp.appendingPathComponent("icon.svg"), atomically: true, encoding: .utf8)
+        try Data([0x50, 0x4B, 0x03, 0x04]).write(to: tmp.appendingPathComponent("local-ai.zip"))
+        try Data([0x78, 0x01, 0x00, 0x00]).write(to: tmp.appendingPathComponent("LocalAI.dmg"))
 
         let opts = try CLIOptions.parse(["local-ai", "--serve-web", "--web-port", "8085", "--web-root", tmp.path])
         XCTAssertTrue(opts.serveWeb)
@@ -134,6 +136,18 @@ final class LinuxCoreTests: XCTestCase {
             XCTAssertEqual(http.value(forHTTPHeaderField: "Content-Type"), expectedMime)
             XCTAssertTrue(String(data: data, encoding: .utf8)?.contains(needle) == true)
         }
+
+        let (_, zipResp) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/local-ai.zip")!)
+        let zipHTTP = try XCTUnwrap(zipResp as? HTTPURLResponse)
+        XCTAssertEqual(zipHTTP.statusCode, 200)
+        XCTAssertEqual(zipHTTP.value(forHTTPHeaderField: "Content-Type"), "application/zip")
+        XCTAssertEqual(zipHTTP.value(forHTTPHeaderField: "Content-Disposition"), "attachment; filename=\"local-ai.zip\"")
+
+        let (_, dmgResp) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/LocalAI.dmg")!)
+        let dmgHTTP = try XCTUnwrap(dmgResp as? HTTPURLResponse)
+        XCTAssertEqual(dmgHTTP.statusCode, 200)
+        XCTAssertEqual(dmgHTTP.value(forHTTPHeaderField: "Content-Type"), "application/x-apple-diskimage")
+        XCTAssertEqual(dmgHTTP.value(forHTTPHeaderField: "Content-Disposition"), "attachment; filename=\"LocalAI.dmg\"")
 
         switch server.resolveRequestPath("/%2e%2e/etc/passwd") {
         case .forbidden: break

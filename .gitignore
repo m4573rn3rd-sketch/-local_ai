@@ -24,3 +24,5 @@ media_library.json
 .env
 *.env
 scripts/
+website/downloads/*.dmg
+website/downloads/*.zip

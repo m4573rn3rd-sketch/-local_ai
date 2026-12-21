@@ -165,6 +165,22 @@ final class CLIOptionsTests: XCTestCase {
         XCTAssertEqual(svgHTTP.value(forHTTPHeaderField: "Content-Type"), "image/svg+xml")
         XCTAssertTrue(String(data: svgData, encoding: .utf8)?.contains("<svg") == true)
 
+        // 4b. .dmg and .zip serve download MIME types with Content-Disposition: attachment
+        try Data([0x50, 0x4B, 0x03, 0x04]).write(to: tmp.appendingPathComponent("local-ai.zip"))
+        try Data([0x78, 0x01, 0x00, 0x00]).write(to: tmp.appendingPathComponent("LocalAI.dmg"))
+
+        let (_, zipResp) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/local-ai.zip")!)
+        let zipHTTP = try XCTUnwrap(zipResp as? HTTPURLResponse)
+        XCTAssertEqual(zipHTTP.statusCode, 200)
+        XCTAssertEqual(zipHTTP.value(forHTTPHeaderField: "Content-Type"), "application/zip")
+        XCTAssertEqual(zipHTTP.value(forHTTPHeaderField: "Content-Disposition"), "attachment; filename=\"local-ai.zip\"")
+
+        let (_, dmgResp) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/LocalAI.dmg")!)
+        let dmgHTTP = try XCTUnwrap(dmgResp as? HTTPURLResponse)
+        XCTAssertEqual(dmgHTTP.statusCode, 200)
+        XCTAssertEqual(dmgHTTP.value(forHTTPHeaderField: "Content-Type"), "application/x-apple-diskimage")
+        XCTAssertEqual(dmgHTTP.value(forHTTPHeaderField: "Content-Disposition"), "attachment; filename=\"LocalAI.dmg\"")
+
         // 5. /_health returns 200 JSON
         let (healthData, healthResp) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/_health")!)
         XCTAssertEqual((healthResp as? HTTPURLResponse)?.statusCode, 200)

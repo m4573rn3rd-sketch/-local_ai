@@ -216,8 +216,21 @@ final class BuiltInWebServer: @unchecked Sendable {
             return "application/wasm"
         case "pdf":
             return "application/pdf"
+        case "dmg":
+            return "application/x-apple-diskimage"
+        case "zip":
+            return "application/zip"
         default:
             return "application/octet-stream"
+        }
+    }
+
+    static func shouldForceDownload(for fileURL: URL) -> Bool {
+        switch fileURL.pathExtension.lowercased() {
+        case "dmg", "zip", "pkg", "tar", "gz":
+            return true
+        default:
+            return false
         }
     }
 
@@ -353,12 +366,17 @@ final class BuiltInWebServer: @unchecked Sendable {
             do {
                 let data = try Data(contentsOf: fileURL)
                 let mime = Self.mimeType(for: fileURL)
+                var headers: [String: String] = ["Cache-Control": "no-cache"]
+                if Self.shouldForceDownload(for: fileURL) {
+                    let safeName = fileURL.lastPathComponent.replacingOccurrences(of: "\"", with: "")
+                    headers["Content-Disposition"] = "attachment; filename=\"\(safeName)\""
+                }
                 sendResponse(
                     fd: fd,
                     status: 200,
                     reason: "OK",
                     contentType: mime,
-                    extraHeaders: ["Cache-Control": "no-cache"],
+                    extraHeaders: headers,
                     body: data,
                     headOnly: headOnly
                 )

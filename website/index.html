@@ -16,12 +16,11 @@
         <span>local_ai</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
+        <a href="/download.html" style="color: var(--accent); font-weight: 700;">Download</a>
         <a href="#showcase">Showcase</a>
         <a href="#features">Features</a>
         <a href="#controls">Controls</a>
-        <a href="#quickstart">Install &amp; CLI</a>
         <a href="https://github.com/m4573rn3rd-sketch/-local_ai/wiki" target="_blank" rel="noopener">Wiki</a>
-        <a href="https://github.com/m4573rn3rd-sketch/-local_ai" target="_blank" rel="noopener">GitHub</a>
       </nav>
       <button id="theme-toggle" class="theme-btn" type="button">Light Mode</button>
     </div>
@@ -42,9 +41,9 @@
         <code>.md</code> memory, and built-in Swift MCP &amp; Web servers.
       </p>
       <div class="cta-row">
-        <a class="btn btn-primary" href="https://github.com/m4573rn3rd-sketch/-local_ai" target="_blank" rel="noopener">View on GitHub</a>
+        <a class="btn btn-primary" href="/download.html">Download for macOS (.dmg) &amp; Linux (.zip)</a>
         <a class="btn btn-secondary" href="https://github.com/m4573rn3rd-sketch/-local_ai/wiki" target="_blank" rel="noopener">Documentation Wiki</a>
-        <a class="btn btn-secondary" href="#quickstart">Build &amp; Run</a>
+        <a class="btn btn-secondary" href="#controls">Controls Reference</a>
       </div>
 
       <div id="showcase" class="showcase-card">
@@ -201,23 +200,21 @@
 
     <section id="quickstart" class="block">
       <div class="section-head">
-        <h2>Build &amp; Run</h2>
-        <p>Runs natively on macOS (Apple Silicon Metal) and Linux (<code>x86_64</code> / <code>arm64</code> via SwiftPM).</p>
+        <h2>Get Started in Seconds</h2>
+        <p>Download the prebuilt binary for your platform on the <a href="/download.html">Download page</a> — no compiler or source code needed.</p>
       </div>
       <div class="install-grid">
         <div class="code-card">
           <div class="code-head">
-            <span>macOS — Build GUI &amp; CLI</span>
-            <button class="copy-btn" type="button" data-copy="cmd-macos">Copy</button>
+            <span>macOS (.dmg) &amp; Linux (.zip) Install</span>
+            <a class="copy-btn" href="/download.html">Download →</a>
           </div>
-          <pre><code id="cmd-macos">git clone https://github.com/m4573rn3rd-sketch/-local_ai.git
-cd -local_ai
+          <pre><code id="cmd-macos"># macOS (Apple Silicon):
+# Open LocalAI-1.0.0-macos-arm64.dmg and drag LocalAI.app to Applications
 
-# Run all 58 macOS tests
-xcodebuild test -project local_ai.xcodeproj -scheme local_ai -destination 'platform=macOS'
-
-# Build LocalAI.app (Release)
-xcodebuild -project local_ai.xcodeproj -scheme LocalAIGUI -configuration Release build</code></pre>
+# Linux (x86_64):
+unzip local-ai-1.0.0-linux-x86_64.zip
+sudo install -m 755 local-ai-1.0.0-linux-x86_64/local-ai /usr/local/bin/local-ai</code></pre>
         </div>
 
         <div class="code-card">
@@ -232,7 +229,7 @@ local-ai
 local-ai --serve-mcp --mcp-port 8090 --ctx-size 4096
 
 # Serve a static HTML/CSS/JS/SVG website (like zigvee.com!)
-local-ai --serve-web --web-port 8080 --web-root ./website</code></pre>
+local-ai --serve-web --web-port 8080 --web-root ./site</code></pre>
         </div>
       </div>
     </section>

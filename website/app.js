@@ -157,10 +157,49 @@ async function checkServerHealth() {
   }
 }
 
+async function initDownloadPage() {
+  const cards = document.querySelectorAll(".download-card[data-platform]");
+  if (cards.length === 0) return;
+
+  const ua = (navigator.userAgent || "").toLowerCase();
+  const detected = ua.includes("mac") ? "macos" : (ua.includes("linux") ? "linux" : null);
+  if (detected) {
+    cards.forEach((card) => {
+      if (card.dataset.platform === detected) {
+        card.classList.add("recommended");
+        const pill = card.querySelector(".rec-pill");
+        if (pill) pill.hidden = false;
+      }
+    });
+  }
+
+  try {
+    const res = await fetch("/downloads/SHA256SUMS.txt");
+    if (!res.ok) return;
+    const text = await res.text();
+    text.split(/\r?\n/).forEach((line) => {
+      const m = line.trim().match(/^([a-fA-F0-9]{64})\s+\*?(.+)$/);
+      if (!m) return;
+      const hash = m[1];
+      const file = m[2].trim();
+      if (file.endsWith(".dmg")) {
+        const el = document.getElementById("sha-macos");
+        if (el) el.textContent = hash;
+      } else if (file.endsWith(".zip")) {
+        const el = document.getElementById("sha-linux");
+        if (el) el.textContent = hash;
+      }
+    });
+  } catch {
+    // Keep inline fallback text
+  }
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   initTheme();
   initGallery();
   initControlsFilter();
   initCopyButtons();
+  initDownloadPage();
   checkServerHealth();
 });
