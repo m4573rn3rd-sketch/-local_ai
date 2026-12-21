@@ -392,9 +392,11 @@ struct SavedChatSession: Codable, Identifiable, Equatable {
     var folderID: UUID? = nil
     var isPinned: Bool = false
     var hasCustomTitle: Bool = false
+    var tags: [String] = []
+    var agyConversationID: String? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id, title, createdAt, updatedAt, modelName, messages, folderID, isPinned, hasCustomTitle
+        case id, title, createdAt, updatedAt, modelName, messages, folderID, isPinned, hasCustomTitle, tags, agyConversationID
     }
 
     init(
@@ -406,7 +408,9 @@ struct SavedChatSession: Codable, Identifiable, Equatable {
         messages: [PersistedChatMessage],
         folderID: UUID? = nil,
         isPinned: Bool = false,
-        hasCustomTitle: Bool = false
+        hasCustomTitle: Bool = false,
+        tags: [String] = [],
+        agyConversationID: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -417,6 +421,8 @@ struct SavedChatSession: Codable, Identifiable, Equatable {
         self.folderID = folderID
         self.isPinned = isPinned
         self.hasCustomTitle = hasCustomTitle
+        self.tags = ChatHistoryStore.normalizeTags(tags)
+        self.agyConversationID = agyConversationID
     }
 
     init(from decoder: Decoder) throws {
@@ -430,6 +436,8 @@ struct SavedChatSession: Codable, Identifiable, Equatable {
         folderID = try c.decodeIfPresent(UUID.self, forKey: .folderID)
         isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
         hasCustomTitle = try c.decodeIfPresent(Bool.self, forKey: .hasCustomTitle) ?? false
+        tags = ChatHistoryStore.normalizeTags(try c.decodeIfPresent([String].self, forKey: .tags) ?? [])
+        agyConversationID = try c.decodeIfPresent(String.self, forKey: .agyConversationID)
     }
 }
 
@@ -686,6 +694,12 @@ final class ChatHistoryStore {
             if !updated.isPinned && existing.isPinned {
                 updated.isPinned = true
             }
+            if updated.tags.isEmpty && !existing.tags.isEmpty {
+                updated.tags = existing.tags
+            }
+            if (updated.agyConversationID?.isEmpty ?? true), let existingAgy = existing.agyConversationID, !existingAgy.isEmpty {
+                updated.agyConversationID = existingAgy
+            }
             archive.sessions[idx] = updated
         } else {
             archive.sessions.insert(updated, at: 0)
@@ -730,6 +744,57 @@ final class ChatHistoryStore {
         var archive = loadArchive()
         if let idx = archive.sessions.firstIndex(where: { $0.id == id }) {
             archive.sessions[idx].isPinned.toggle()
+            saveArchive(archive)
+        }
+        return archive
+    }
+
+    // MARK: - Conversation Tags
+
+    static func normalizeTags(_ raw: [String]) -> [String] {
+        var seen: Set<String> = []
+        var out: [String] = []
+        for item in raw {
+            let trimmed = item
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let key = trimmed.lowercased()
+            if !seen.contains(key) {
+                seen.insert(key)
+                out.append(trimmed)
+            }
+        }
+        return out
+    }
+
+    func setTags(_ tags: [String], for sessionID: UUID) -> PersistedHistoryArchive {
+        var archive = loadArchive()
+        if let idx = archive.sessions.firstIndex(where: { $0.id == sessionID }) {
+            archive.sessions[idx].tags = Self.normalizeTags(tags)
+            saveArchive(archive)
+        }
+        return archive
+    }
+
+    func addTag(_ rawTag: String, to sessionID: UUID) -> PersistedHistoryArchive {
+        let parts = rawTag.split(separator: ",").map(String.init)
+        var archive = loadArchive()
+        if let idx = archive.sessions.firstIndex(where: { $0.id == sessionID }) {
+            var current = archive.sessions[idx].tags
+            current.append(contentsOf: parts)
+            archive.sessions[idx].tags = Self.normalizeTags(current)
+            saveArchive(archive)
+        }
+        return archive
+    }
+
+    func removeTag(_ tag: String, from sessionID: UUID) -> PersistedHistoryArchive {
+        let key = tag.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var archive = loadArchive()
+        if let idx = archive.sessions.firstIndex(where: { $0.id == sessionID }) {
+            archive.sessions[idx].tags.removeAll { $0.lowercased() == key }
             saveArchive(archive)
         }
         return archive
@@ -797,9 +862,11 @@ final class ChatHistoryStore {
         _ sessions: [SavedChatSession],
         filter: SidebarFolderFilter,
         searchQuery: String,
-        sortOrder: ConversationSortOrder
+        sortOrder: ConversationSortOrder,
+        selectedTag: String? = nil
     ) -> [SavedChatSession] {
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let tagFilter = selectedTag?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
         let filtered = sessions.filter { session in
             switch filter {
@@ -811,11 +878,19 @@ final class ChatHistoryStore {
                 if session.folderID != targetID { return false }
             }
 
+            if let tf = tagFilter, !tf.isEmpty {
+                if !session.tags.contains(where: { $0.lowercased() == tf }) {
+                    return false
+                }
+            }
+
             if !query.isEmpty {
+                let cleanQuery = query.hasPrefix("#") ? String(query.dropFirst()) : query
                 let titleMatch = session.title.lowercased().contains(query)
                 let modelMatch = session.modelName.lowercased().contains(query)
+                let tagMatch = session.tags.contains { $0.lowercased().contains(cleanQuery) }
                 let bodyMatch = session.messages.contains { $0.content.lowercased().contains(query) }
-                if !(titleMatch || modelMatch || bodyMatch) {
+                if !(titleMatch || modelMatch || tagMatch || bodyMatch) {
                     return false
                 }
             }

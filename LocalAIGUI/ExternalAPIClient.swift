@@ -78,6 +78,7 @@ enum ModelSelection: Hashable {
     case local(URL)
     case external(ExternalAPIProvider)
     case mcp(UUID)
+    case agyCLI
 
     var displayLabel: String {
         switch self {
@@ -87,6 +88,382 @@ enum ModelSelection: Hashable {
             return "\(provider.displayName) (API)"
         case .mcp:
             return "MCP Server"
+        case .agyCLI:
+            return "Antigravity (agy CLI)"
+        }
+    }
+}
+
+struct AgyCLIModelOption: Identifiable, Equatable, Hashable {
+    let id: String
+    let displayName: String
+}
+
+enum AgyCLIMode: String, CaseIterable, Identifiable {
+    case auto = "auto"
+    case acceptEdits = "accept-edits"
+    case plan = "plan"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .auto: return "Auto (Full Agent)"
+        case .acceptEdits: return "Accept Edits"
+        case .plan: return "Plan (Read-Only)"
+        }
+    }
+}
+
+enum AgyCLIEffort: String, CaseIterable, Identifiable {
+    case low = "low"
+    case medium = "medium"
+    case high = "high"
+    case xhigh = "xhigh"
+
+    var id: String { rawValue }
+    var label: String { rawValue.capitalized }
+}
+
+/// Native Swift bridge to the locally installed `agy` (Antigravity) CLI using `--output-format stream-json`.
+enum AgyCLIClient {
+    static let fallbackModels: [AgyCLIModelOption] = [
+        AgyCLIModelOption(id: "", displayName: "Default (agy profile)"),
+        AgyCLIModelOption(id: "gemini-4-neon-medium", displayName: "Gemini Neon (Medium)"),
+        AgyCLIModelOption(id: "gemini-4-neon-high", displayName: "Gemini Neon (High)"),
+        AgyCLIModelOption(id: "gemini-4-carbon-high", displayName: "Gemini Carbon (High)"),
+        AgyCLIModelOption(id: "claude-sonnet-5-5-medium", displayName: "Claude Sonnet 5.5 (Medium)"),
+        AgyCLIModelOption(id: "claude-opus-5-5-medium", displayName: "Claude Opus 5.5 (Medium)")
+    ]
+
+    static func findBinary() -> URL? {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser.path
+        var candidates = [
+            "\(home)/.local/bin/agy",
+            "/usr/local/bin/agy",
+            "/opt/homebrew/bin/agy"
+        ]
+        if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
+            for dir in pathEnv.split(separator: ":") {
+                candidates.append("\(dir)/agy")
+            }
+        }
+        for c in candidates where fm.isExecutableFile(atPath: c) {
+            return URL(fileURLWithPath: c)
+        }
+        return nil
+    }
+
+    static func parseModelsOutput(_ raw: String) -> [AgyCLIModelOption] {
+        var out: [AgyCLIModelOption] = [AgyCLIModelOption(id: "", displayName: "Default (agy profile)")]
+        var seen: Set<String> = [""]
+        for rawLine in raw.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty,
+                  !line.lowercased().hasPrefix("fetching"),
+                  !line.lowercased().hasPrefix("usage"),
+                  !line.lowercased().hasPrefix("error") else { continue }
+            let parts = line.split(separator: "\t", maxSplits: 1).map { String($0).trimmingCharacters(in: .whitespaces) }
+            guard let id = parts.first, !id.isEmpty, !id.contains(" "), !seen.contains(id) else { continue }
+            seen.insert(id)
+            let name = parts.count > 1 && !parts[1].isEmpty ? parts[1] : id
+            out.append(AgyCLIModelOption(id: id, displayName: name))
+        }
+        return out.count > 1 ? out : fallbackModels
+    }
+
+    static func discoverModels() async -> [AgyCLIModelOption] {
+        guard let bin = findBinary() else { return fallbackModels }
+        return await Task.detached(priority: .utility) {
+            let proc = Process()
+            proc.executableURL = bin
+            proc.arguments = ["models"]
+            let outPipe = Pipe()
+            proc.standardOutput = outPipe
+            proc.standardError = Pipe()
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+                let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+                let text = String(data: data, encoding: .utf8) ?? ""
+                return parseModelsOutput(text)
+            } catch {
+                return fallbackModels
+            }
+        }.value
+    }
+
+    struct ParsedStreamEvent {
+        var conversationID: String? = nil
+        var textDelta: String? = nil
+        var thinkingDelta: String? = nil
+        var finalResponse: String? = nil
+        var errorMessage: String? = nil
+        var inputTokens: Int = 0
+        var outputTokens: Int = 0
+        var durationSeconds: Double = 0
+    }
+
+    static func parseStreamLine(_ line: String) -> ParsedStreamEvent? {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("{"),
+              let data = trimmed.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+
+        var ev = ParsedStreamEvent()
+        let eventName = (json["event"] as? String) ?? ""
+        if let cid = json["conversation_id"] as? String, !cid.isEmpty {
+            ev.conversationID = cid
+        }
+
+        if eventName == "step_update", let su = json["step_update"] as? [String: Any] {
+            if let cid = su["conversation_id"] as? String, !cid.isEmpty {
+                ev.conversationID = cid
+            }
+            let stepType = (su["step_type"] as? String) ?? ""
+            let state = (su["state"] as? String) ?? ""
+            if let td = su["text_delta"] as? String, !td.isEmpty {
+                ev.textDelta = td
+            }
+            if let th = su["thinking_delta"] as? String, !th.isEmpty {
+                ev.thinkingDelta = th
+            } else if !stepType.isEmpty && stepType != "user_input" && stepType != "agent_response" && state == "ACTIVE" {
+                ev.thinkingDelta = "[\(stepType)] "
+            }
+            if let usage = su["usage"] as? [String: Any] {
+                if let i = usage["input_tokens"] as? Int { ev.inputTokens = i }
+                if let o = usage["output_tokens"] as? Int { ev.outputTokens = o }
+            }
+            if let dur = su["duration_seconds"] as? Double {
+                ev.durationSeconds = dur
+            }
+        } else if eventName == "result", let res = json["result"] as? [String: Any] {
+            if let cid = res["conversation_id"] as? String, !cid.isEmpty {
+                ev.conversationID = cid
+            }
+            if let status = res["status"] as? String, status.uppercased() != "SUCCESS" {
+                ev.errorMessage = (res["error"] as? String) ?? (res["response"] as? String) ?? "agy CLI ended with status \(status)"
+            }
+            if let resp = res["response"] as? String, !resp.isEmpty {
+                ev.finalResponse = resp
+            }
+            if let usage = res["usage"] as? [String: Any] {
+                if let i = usage["input_tokens"] as? Int { ev.inputTokens = i }
+                if let o = usage["output_tokens"] as? Int { ev.outputTokens = o }
+            }
+            if let dur = res["duration_seconds"] as? Double {
+                ev.durationSeconds = dur
+            }
+        } else if eventName == "error" || json["error"] != nil {
+            if let errDict = json["error"] as? [String: Any], let m = errDict["message"] as? String {
+                ev.errorMessage = m
+            } else if let m = json["error"] as? String {
+                ev.errorMessage = m
+            } else if let m = json["message"] as? String {
+                ev.errorMessage = m
+            }
+        }
+
+        return ev
+    }
+
+    static func buildArguments(
+        prompt: String,
+        model: String,
+        effort: AgyCLIEffort,
+        mode: AgyCLIMode,
+        conversationID: String?,
+        addDirectory: URL?
+    ) -> [String] {
+        var args = [
+            "--output-format", "stream-json",
+            "--mode", mode.rawValue,
+            "--effort", effort.rawValue
+        ]
+        let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanModel.isEmpty {
+            args.append(contentsOf: ["--model", cleanModel])
+        }
+        if let cid = conversationID?.trimmingCharacters(in: .whitespacesAndNewlines), !cid.isEmpty {
+            args.append(contentsOf: ["--conversation", cid])
+        }
+        if let dir = addDirectory {
+            args.append(contentsOf: ["--add-dir", dir.path])
+        }
+        args.append("--print=\(prompt)")
+        return args
+    }
+
+    static func generate(
+        prompt: String,
+        workingDirectory: URL,
+        model: String,
+        effort: AgyCLIEffort,
+        mode: AgyCLIMode,
+        conversationID: String?,
+        callbacks: StreamCallbacks
+    ) async throws -> (content: String, thinking: String, conversationID: String?, timings: [String: Any], interrupted: Bool) {
+        guard let bin = findBinary() else {
+            throw NSError(
+                domain: "AgyCLIClient",
+                code: 127,
+                userInfo: [NSLocalizedDescriptionKey: "Antigravity CLI (`agy`) not found in ~/.local/bin, /usr/local/bin, or /opt/homebrew/bin."]
+            )
+        }
+
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        let args = buildArguments(
+            prompt: prompt,
+            model: model,
+            effort: effort,
+            mode: mode,
+            conversationID: conversationID,
+            addDirectory: workingDirectory
+        )
+
+        final class ProcessBox: @unchecked Sendable {
+            let lock = NSLock()
+            var process: Process?
+            func set(_ p: Process?) {
+                lock.lock()
+                process = p
+                lock.unlock()
+            }
+            func terminate() {
+                lock.lock()
+                let p = process
+                lock.unlock()
+                if let p, p.isRunning {
+                    p.terminate()
+                }
+            }
+        }
+        let procBox = ProcessBox()
+
+        return try await withTaskCancellationHandler {
+            try await Task.detached(priority: .userInitiated) {
+                let proc = Process()
+                proc.executableURL = bin
+                proc.currentDirectoryURL = workingDirectory
+                proc.arguments = args
+
+                var env = ProcessInfo.processInfo.environment
+                let home = FileManager.default.homeDirectoryForCurrentUser.path
+                let existingPath = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
+                env["PATH"] = "\(home)/.local/bin:/opt/homebrew/bin:/usr/local/bin:\(existingPath)"
+                proc.environment = env
+
+                let outPipe = Pipe()
+                let errPipe = Pipe()
+                proc.standardOutput = outPipe
+                proc.standardError = errPipe
+
+                procBox.set(proc)
+                try proc.run()
+
+                var accumulatedContent = ""
+                var accumulatedThinking = ""
+                var discoveredConversationID = conversationID
+                var finalResponseFallback: String? = nil
+                var streamError: String? = nil
+                var inputTokens = 0
+                var outputTokens = 0
+                var interrupted = false
+
+                var lineBuffer = Data()
+                let handle = outPipe.fileHandleForReading
+                while true {
+                    if Task.isCancelled {
+                        interrupted = true
+                        procBox.terminate()
+                        break
+                    }
+                    let chunk = handle.availableData
+                    if chunk.isEmpty { break }
+                    lineBuffer.append(chunk)
+                    while let nl = lineBuffer.firstIndex(of: 0x0A) {
+                        let lineData = lineBuffer.subdata(in: 0..<nl)
+                        lineBuffer.removeSubrange(0...nl)
+                        guard let lineStr = String(data: lineData, encoding: .utf8), !lineStr.isEmpty else { continue }
+                        if let parsed = parseStreamLine(lineStr) {
+                            if let cid = parsed.conversationID { discoveredConversationID = cid }
+                            if let td = parsed.textDelta {
+                                accumulatedContent += td
+                                callbacks.onContent?(td)
+                            }
+                            if let th = parsed.thinkingDelta {
+                                accumulatedThinking += th
+                                callbacks.onThinking?(th)
+                            }
+                            if let fr = parsed.finalResponse { finalResponseFallback = fr }
+                            if let err = parsed.errorMessage { streamError = err }
+                            if parsed.inputTokens > 0 { inputTokens = parsed.inputTokens }
+                            if parsed.outputTokens > 0 { outputTokens = parsed.outputTokens }
+                        }
+                    }
+                }
+                if !lineBuffer.isEmpty, let tail = String(data: lineBuffer, encoding: .utf8),
+                   let parsed = parseStreamLine(tail) {
+                    if let cid = parsed.conversationID { discoveredConversationID = cid }
+                    if let td = parsed.textDelta {
+                        accumulatedContent += td
+                        callbacks.onContent?(td)
+                    }
+                    if let fr = parsed.finalResponse { finalResponseFallback = fr }
+                    if let err = parsed.errorMessage { streamError = err }
+                    if parsed.inputTokens > 0 { inputTokens = parsed.inputTokens }
+                    if parsed.outputTokens > 0 { outputTokens = parsed.outputTokens }
+                }
+
+                proc.waitUntilExit()
+                procBox.set(nil)
+
+                if interrupted || Task.isCancelled {
+                    return (accumulatedContent.trimmingCharacters(in: .whitespacesAndNewlines), accumulatedThinking, discoveredConversationID, [:], true)
+                }
+
+                if accumulatedContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   let fallback = finalResponseFallback, !fallback.isEmpty {
+                    accumulatedContent = fallback
+                    callbacks.onContent?(fallback)
+                }
+
+                if let err = streamError, accumulatedContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    throw NSError(domain: "AgyCLIClient", code: 500, userInfo: [NSLocalizedDescriptionKey: "agy CLI error: \(err)"])
+                }
+
+                if proc.terminationStatus != 0 && accumulatedContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                    let errText = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    throw NSError(
+                        domain: "AgyCLIClient",
+                        code: Int(proc.terminationStatus),
+                        userInfo: [NSLocalizedDescriptionKey: errText.isEmpty ? "agy CLI exited with status \(proc.terminationStatus)." : "agy CLI error: \(errText)"]
+                    )
+                }
+
+                let elapsedSec = max(0.001, Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000_000.0)
+                let finalIn = inputTokens > 0 ? inputTokens : max(1, prompt.count / 4)
+                let finalOut = outputTokens > 0 ? outputTokens : max(1, accumulatedContent.count / 4)
+                let timings: [String: Any] = [
+                    "prompt_n": finalIn,
+                    "predicted_n": finalOut,
+                    "predicted_ms": elapsedSec * 1000.0,
+                    "predicted_per_second": Double(finalOut) / elapsedSec
+                ]
+                return (
+                    accumulatedContent.trimmingCharacters(in: .whitespacesAndNewlines),
+                    accumulatedThinking.trimmingCharacters(in: .whitespacesAndNewlines),
+                    discoveredConversationID,
+                    timings,
+                    false
+                )
+            }.value
+        } onCancel: {
+            procBox.terminate()
         }
     }
 }

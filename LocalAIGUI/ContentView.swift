@@ -9,6 +9,7 @@ struct ContentView: View {
     @ObservedObject var mcpStore: MCPSettingsStore
     @Environment(\.openWindow) private var openWindow
     @State private var isDroppingFiles: Bool = false
+    @State private var showCurrentChatTagSheet: Bool = false
 
     var body: some View {
         HSplitView {
@@ -191,6 +192,29 @@ struct ContentView: View {
                         }
                     }
 
+                    Section("Antigravity CLI (agy)") {
+                        Menu {
+                            ForEach(viewModel.agyModels) { opt in
+                                Button {
+                                    viewModel.selectAgyCLI(model: opt.id)
+                                } label: {
+                                    HStack {
+                                        Text(opt.displayName)
+                                        if viewModel.activeSelection == .agyCLI && viewModel.agySelectedModel == opt.id {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                            }
+                            Divider()
+                            Button("Refresh agy Models") {
+                                viewModel.refreshAgyModels()
+                            }
+                        } label: {
+                            Text("Antigravity CLI (agy)\(viewModel.agyBinaryAvailable ? "" : " — Not Installed")")
+                        }
+                    }
+
                     Divider()
 
                     Button("Open Local .gguf File…") {
@@ -202,7 +226,7 @@ struct ContentView: View {
                     }
                 } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: viewModel.isUsingMCPServer ? "server.rack" : (viewModel.isUsingExternalAPI ? "cloud" : "cpu"))
+                        Image(systemName: viewModel.isUsingAgyCLI ? "terminal.fill" : (viewModel.isUsingMCPServer ? "server.rack" : (viewModel.isUsingExternalAPI ? "cloud" : "cpu")))
                         Text(viewModel.activeModelDisplayName)
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -310,6 +334,18 @@ struct ContentView: View {
                     HelpSheetView(viewModel: viewModel)
                 }
         }
+        .background {
+            EmptyView()
+                .sheet(isPresented: $showCurrentChatTagSheet) {
+                    TagEditorSheet(
+                        conversationTitle: viewModel.savedSessions.first(where: { $0.id == viewModel.currentSessionID })?.title ?? "Current Conversation",
+                        initialTags: viewModel.currentSessionTags,
+                        suggestedTags: viewModel.allUsedTags.map(\.tag)
+                    ) { updatedTags in
+                        viewModel.setTags(updatedTags, for: viewModel.currentSessionID)
+                    }
+                }
+        }
     }
 
     private var statusBar: some View {
@@ -327,6 +363,48 @@ struct ContentView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
+
+            // Current conversation tag chips + little "+" button to create/add tags
+            HStack(spacing: 4) {
+                ForEach(viewModel.currentSessionTags.prefix(3), id: \.self) { tag in
+                    Button {
+                        if viewModel.selectedTagFilter?.caseInsensitiveCompare(tag) == .orderedSame {
+                            viewModel.selectedTagFilter = nil
+                        } else {
+                            viewModel.selectedTagFilter = tag
+                            viewModel.showSidebar = true
+                        }
+                    } label: {
+                        Text("#\(tag)")
+                            .font(.caption2.weight(.medium))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Color.accentColor.opacity(0.14))
+                            .foregroundStyle(Color.accentColor)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Filter conversations tagged #\(tag)")
+                }
+                Button {
+                    showCurrentChatTagSheet = true
+                } label: {
+                    HStack(spacing: 2) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 9, weight: .bold))
+                        Image(systemName: "tag")
+                            .font(.system(size: 9))
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.secondary.opacity(0.14))
+                    .foregroundStyle(.secondary)
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Add or edit tags for this conversation")
+            }
+
             Spacer()
             if voice.isSpeaking {
                 Button {
@@ -339,7 +417,7 @@ struct ContentView: View {
                 .controlSize(.mini)
                 .help("Stop spoken response")
             }
-            Text("\(viewModel.isUsingMCPServer ? "External MCP" : (viewModel.isUsingExternalAPI ? "Cloud API" : "In-process Metal"))\(viewModel.contextTurnCount > 0 ? " • Shared Context: \(viewModel.contextTurnCount) msgs" : "") • Local \(TokenUsageLedger.formatCount(viewModel.tokenUsage.local.totalTokens)) tok • Cloud \(TokenUsageLedger.formatCount(viewModel.tokenUsage.cloudTotal.totalTokens)) tok • Memory \(viewModel.memoryFiles.count) .md\(voice.spokenResponsesEnabled ? " • Speech On" : "")\(voice.microphoneEnabled ? " • Mic On" : "")")
+            Text("\(viewModel.isUsingAgyCLI ? "Antigravity (agy)" : (viewModel.isUsingMCPServer ? "External MCP" : (viewModel.isUsingExternalAPI ? "Cloud API" : "In-process Metal")))\(viewModel.contextTurnCount > 0 ? " • Shared Context: \(viewModel.contextTurnCount) msgs" : "") • Local \(TokenUsageLedger.formatCount(viewModel.tokenUsage.local.totalTokens)) tok • Cloud \(TokenUsageLedger.formatCount(viewModel.tokenUsage.cloudTotal.totalTokens)) tok • Memory \(viewModel.memoryFiles.count) .md\(voice.spokenResponsesEnabled ? " • Speech On" : "")\(voice.microphoneEnabled ? " • Mic On" : "")")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
         }
@@ -2320,8 +2398,10 @@ struct HelpSheetView: View {
                         .padding(6)
                     }
 
-                    GroupBox("Built-in & External MCP Servers + Swift .gguf Trainer (⇧⌘T)") {
+                    GroupBox("Antigravity CLI (agy), Tags, MCP & Swift .gguf Trainer (⇧⌘T)") {
                         VStack(alignment: .leading, spacing: 6) {
+                            Text("• Select Antigravity CLI (agy) from the top Model dropdown to chat directly with your locally installed `agy` agent inside LocalAI.app — pick your agy model, effort, and execution mode, or paste an agy Conversation ID in Model Controls to continue an existing thread.")
+                            Text("• Click the little + Tag button in the left sidebar or top status bar (or right-click any conversation → Edit Tags…) to tag threads and group/filter related conversations together by #tag.")
                             Text("• Enable the 100% Swift Built-in MCP Server in Settings (⌘,) or run `local-ai --serve-mcp` on macOS or Linux/ARM64 to serve chat (`/v1/chat/completions`), MCP JSON-RPC (`/mcp`), and remote image generation (`/v1/images/generations`).")
                             Text("• Add external MCP servers in Settings (⌘,) → External MCP Servers, then pick them from the top Model dropdown (or Media Mode picker) to chat or generate images remotely.")
                             Text("• Open Tools → LLM → Train… (⇧⌘T) to launch the 100% native Swift .gguf Studio window, train your own Llama-architecture .gguf from text, .jsonl, Memory, or Chat History, and load it directly on Apple Silicon Metal.")
@@ -2412,6 +2492,7 @@ struct ConversationSidebarView: View {
 
     @State private var editingFolder: ConversationFolder? = nil
     @State private var renamingSession: SavedChatSession? = nil
+    @State private var taggingSessionID: UUID? = nil
     @State private var collapsedFolderIDs: Set<UUID> = []
     @State private var isUnfiledCollapsed: Bool = false
 
@@ -2613,7 +2694,80 @@ struct ConversationSidebarView: View {
                 .help("Sort conversations (\(viewModel.conversationSortOrder.label))")
             }
             .padding(.horizontal, 10)
-            .padding(.bottom, 8)
+            .padding(.bottom, 6)
+
+            // 3b. Tag Filter & Quick "+" Tag Bar
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 5) {
+                    Button {
+                        taggingSessionID = viewModel.currentSessionID
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 9, weight: .bold))
+                            Image(systemName: "tag")
+                                .font(.system(size: 9))
+                            if viewModel.allUsedTags.isEmpty {
+                                Text("Add Tag")
+                                    .font(.caption2.weight(.medium))
+                            }
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.secondary.opacity(0.14))
+                        .foregroundStyle(.secondary)
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Create or edit tags for the current conversation")
+
+                    if let activeTag = viewModel.selectedTagFilter {
+                        Button {
+                            viewModel.selectedTagFilter = nil
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text("#\(activeTag)")
+                                    .font(.caption2.weight(.semibold))
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 10))
+                            }
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Color.accentColor)
+                            .foregroundStyle(.white)
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Clear #\(activeTag) tag filter")
+                    }
+
+                    ForEach(viewModel.allUsedTags, id: \.tag) { entry in
+                        let isSelected = viewModel.selectedTagFilter?.caseInsensitiveCompare(entry.tag) == .orderedSame
+                        if !isSelected {
+                            Button {
+                                viewModel.selectedTagFilter = entry.tag
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Text("#\(entry.tag)")
+                                        .font(.caption2.weight(.medium))
+                                    Text("\(entry.count)")
+                                        .font(.system(size: 9).monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Color.accentColor.opacity(0.12))
+                                .foregroundStyle(Color.accentColor)
+                                .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .help("Group conversations tagged #\(entry.tag)")
+                        }
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 7)
+            }
 
             Divider()
 
@@ -2842,6 +2996,21 @@ struct ConversationSidebarView: View {
                 viewModel.renameSession(id: session.id, title: newTitle)
             }
         }
+        .sheet(isPresented: Binding(
+            get: { taggingSessionID != nil },
+            set: { if !$0 { taggingSessionID = nil } }
+        )) {
+            if let sid = taggingSessionID {
+                let targetSession = viewModel.savedSessions.first(where: { $0.id == sid })
+                TagEditorSheet(
+                    conversationTitle: targetSession?.title ?? "Current Conversation",
+                    initialTags: targetSession?.tags ?? [],
+                    suggestedTags: viewModel.allUsedTags.map(\.tag)
+                ) { updatedTags in
+                    viewModel.setTags(updatedTags, for: sid)
+                }
+            }
+        }
     }
 
     @ViewBuilder
@@ -2906,7 +3075,14 @@ struct ConversationSidebarView: View {
             isActive: isActive,
             folderBadge: folderBadge,
             folderBadgeColor: folderBadgeColor,
-            onSelect: { viewModel.restoreSession(session) }
+            onSelect: { viewModel.restoreSession(session) },
+            onSelectTag: { tag in
+                if viewModel.selectedTagFilter?.caseInsensitiveCompare(tag) == .orderedSame {
+                    viewModel.selectedTagFilter = nil
+                } else {
+                    viewModel.selectedTagFilter = tag
+                }
+            }
         )
         .draggable(session.id.uuidString)
         .contextMenu {
@@ -2931,6 +3107,30 @@ struct ConversationSidebarView: View {
                             }
                         }
                     }
+                }
+            }
+
+            Button {
+                taggingSessionID = session.id
+            } label: {
+                Label("Edit Tags…", systemImage: "tag")
+            }
+
+            if !viewModel.allUsedTags.isEmpty {
+                Menu {
+                    ForEach(viewModel.allUsedTags, id: \.tag) { entry in
+                        let hasTag = session.tags.contains(where: { $0.caseInsensitiveCompare(entry.tag) == .orderedSame })
+                        Button {
+                            viewModel.toggleTag(entry.tag, for: session.id)
+                        } label: {
+                            HStack {
+                                Text("#\(entry.tag)")
+                                if hasTag { Image(systemName: "checkmark") }
+                            }
+                        }
+                    }
+                } label: {
+                    Label("Quick Tag", systemImage: "number")
                 }
             }
 
@@ -3178,6 +3378,7 @@ private struct SidebarSessionRow: View {
     let folderBadge: String?
     var folderBadgeColor: Color? = nil
     let onSelect: () -> Void
+    var onSelectTag: ((String) -> Void)? = nil
 
     var body: some View {
         Button(action: onSelect) {
@@ -3213,6 +3414,28 @@ private struct SidebarSessionRow: View {
                     Text("\(session.messages.count) msg")
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.tertiary)
+                }
+
+                if !session.tags.isEmpty {
+                    HStack(spacing: 4) {
+                        ForEach(session.tags.prefix(4), id: \.self) { tag in
+                            Text("#\(tag)")
+                                .font(.system(size: 10, weight: .medium))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Color.accentColor.opacity(0.14))
+                                .foregroundStyle(Color.accentColor)
+                                .clipShape(Capsule())
+                                .onTapGesture {
+                                    onSelectTag?(tag)
+                                }
+                        }
+                        if session.tags.count > 4 {
+                            Text("+\(session.tags.count - 4)")
+                                .font(.system(size: 9))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
             }
             .padding(.horizontal, 9)
@@ -3432,6 +3655,134 @@ private struct RenameSessionSheet: View {
         guard !trimmed.isEmpty else { return }
         onCommit(trimmed)
         dismiss()
+    }
+}
+
+private struct TagEditorSheet: View {
+    let conversationTitle: String
+    let suggestedTags: [String]
+    let onCommit: ([String]) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var tags: [String]
+    @State private var newTagText: String = ""
+
+    init(
+        conversationTitle: String,
+        initialTags: [String],
+        suggestedTags: [String],
+        onCommit: @escaping ([String]) -> Void
+    ) {
+        self.conversationTitle = conversationTitle
+        self.suggestedTags = suggestedTags
+        self.onCommit = onCommit
+        _tags = State(initialValue: ChatHistoryStore.normalizeTags(initialTags))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Conversation Tags")
+                    .font(.headline)
+                Text(conversationTitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            HStack(spacing: 6) {
+                TextField("Add tag (e.g. swift, pi, research — comma separated)", text: $newTagText)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { addFromInput() }
+                Button {
+                    addFromInput()
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(newTagText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            if !tags.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Assigned Tags")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(tags, id: \.self) { tag in
+                                HStack(spacing: 4) {
+                                    Text("#\(tag)")
+                                        .font(.caption.weight(.medium))
+                                    Button {
+                                        tags.removeAll { $0.caseInsensitiveCompare(tag) == .orderedSame }
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.caption2)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color.accentColor.opacity(0.18))
+                                .foregroundStyle(Color.accentColor)
+                                .clipShape(Capsule())
+                            }
+                        }
+                    }
+                }
+            }
+
+            let unusedSuggestions = suggestedTags.filter { sug in
+                !tags.contains(where: { $0.caseInsensitiveCompare(sug) == .orderedSame })
+            }
+            if !unusedSuggestions.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Existing Workspace Tags (click to add)")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(unusedSuggestions, id: \.self) { sug in
+                                Button {
+                                    tags = ChatHistoryStore.normalizeTags(tags + [sug])
+                                } label: {
+                                    Text("+ #\(sug)")
+                                        .font(.caption2.weight(.medium))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(Color.secondary.opacity(0.14))
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+            }
+
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Save Tags") {
+                    addFromInput()
+                    onCommit(tags)
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(18)
+        .frame(width: 380)
+    }
+
+    private func addFromInput() {
+        let parts = newTagText.split(separator: ",").map(String.init)
+        guard !parts.isEmpty else { return }
+        tags = ChatHistoryStore.normalizeTags(tags + parts)
+        newTagText = ""
     }
 }
 
@@ -3860,6 +4211,84 @@ struct ModelInspectorView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
+                    }
+                } else if viewModel.isUsingAgyCLI {
+                    HStack {
+                        Label("Antigravity CLI (agy)", systemImage: "terminal.fill")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Text(viewModel.agyBinaryAvailable ? "agy Ready" : "Not Found")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(viewModel.agyBinaryAvailable ? .green : .orange)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background((viewModel.agyBinaryAvailable ? Color.green : Color.orange).opacity(0.15))
+                            .clipShape(Capsule())
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("agy Model")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Refresh") {
+                                viewModel.refreshAgyModels()
+                            }
+                            .buttonStyle(.link)
+                            .font(.caption2)
+                        }
+                        Picker("agy Model", selection: $viewModel.agySelectedModel) {
+                            ForEach(viewModel.agyModels) { opt in
+                                Text(opt.displayName).tag(opt.id)
+                            }
+                        }
+                        .labelsHidden()
+                    }
+
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Effort")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Picker("Effort", selection: $viewModel.agyEffort) {
+                                ForEach(AgyCLIEffort.allCases) { e in
+                                    Text(e.label).tag(e)
+                                }
+                            }
+                            .labelsHidden()
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Agent Mode")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Picker("Mode", selection: $viewModel.agyMode) {
+                                ForEach(AgyCLIMode.allCases) { m in
+                                    Text(m.label).tag(m)
+                                }
+                            }
+                            .labelsHidden()
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("agy Conversation ID (optional resume)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            if !viewModel.currentAgyConversationID.isEmpty {
+                                Button("New Thread") {
+                                    viewModel.startNewAgyThread()
+                                }
+                                .buttonStyle(.link)
+                                .font(.caption2)
+                            }
+                        }
+                        TextField("Auto-created on first message (or paste ID)", text: $viewModel.currentAgyConversationID)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.caption2.monospaced())
+                            .onSubmit { viewModel.refreshAgyStatus() }
                     }
                 } else if let mcp = viewModel.activeMCPServer {
                     let st = mcpStore.statuses[mcp.id]
@@ -4473,6 +4902,13 @@ struct SubConversationWindowView: View {
                                 Button(srv.name) {
                                     viewModel.selectMCPModel(serverID: srv.id)
                                 }
+                            }
+                        }
+                    }
+                    Section("Antigravity CLI (agy)") {
+                        ForEach(viewModel.agyModels.prefix(6)) { opt in
+                            Button(opt.displayName) {
+                                viewModel.selectAgyCLI(model: opt.id)
                             }
                         }
                     }

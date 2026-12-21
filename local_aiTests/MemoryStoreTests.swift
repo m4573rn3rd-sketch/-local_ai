@@ -932,5 +932,58 @@ final class MemoryStoreTests: XCTestCase {
 
         let resetArch = histStore.setFolderColor(id: created.id, colorHex: nil)
         XCTAssertNil(resetArch.folders.first?.colorHex)
+
+        // 8. Conversation thread tags normalization, persistence & tag filtering
+        let sA = SavedChatSession(title: "Pi MCP Build", modelName: "Qwen", messages: [], tags: [" #Pi ", "swift", "pi"])
+        let sB = SavedChatSession(title: "Weekend Notes", modelName: "Qwen", messages: [], tags: ["personal"])
+        _ = histStore.upsertSession(sA)
+        _ = histStore.upsertSession(sB)
+        let afterAdd = histStore.addTag("hardware, swift", to: sA.id)
+        let savedA = try XCTUnwrap(afterAdd.sessions.first(where: { $0.id == sA.id }))
+        XCTAssertEqual(savedA.tags, ["Pi", "swift", "hardware"])
+
+        let groupedByPi = ChatHistoryStore.filteredAndSortedSessions(
+            afterAdd.sessions,
+            filter: .all,
+            searchQuery: "",
+            sortOrder: .newest,
+            selectedTag: "pi"
+        )
+        XCTAssertEqual(groupedByPi.map(\.id), [sA.id])
+
+        let searchByHashTag = ChatHistoryStore.filteredAndSortedSessions(
+            afterAdd.sessions,
+            filter: .all,
+            searchQuery: "#hardware",
+            sortOrder: .newest
+        )
+        XCTAssertEqual(searchByHashTag.map(\.id), [sA.id])
+
+        // 9. Antigravity (agy CLI) model list, NDJSON stream parser & argument builder
+        let parsedModels = AgyCLIClient.parseModelsOutput("Fetching...\ngemini-4-neon-high\tGemini Neon (High)\nclaude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)\n")
+        XCTAssertTrue(parsedModels.contains(where: { $0.id == "gemini-4-neon-high" && $0.displayName == "Gemini Neon (High)" }))
+
+        let deltaEv = try XCTUnwrap(AgyCLIClient.parseStreamLine(#"{"event":"step_update","step_update":{"conversation_id":"conv-123","step_type":"agent_response","state":"ACTIVE","text_delta":"Hello!"}}"#))
+        XCTAssertEqual(deltaEv.conversationID, "conv-123")
+        XCTAssertEqual(deltaEv.textDelta, "Hello!")
+
+        let resultEv = try XCTUnwrap(AgyCLIClient.parseStreamLine(#"{"event":"result","result":{"conversation_id":"conv-123","status":"SUCCESS","response":"Hello!","usage":{"input_tokens":100,"output_tokens":20}}}"#))
+        XCTAssertEqual(resultEv.finalResponse, "Hello!")
+        XCTAssertEqual(resultEv.inputTokens, 100)
+        XCTAssertEqual(resultEv.outputTokens, 20)
+
+        let cliArgs = AgyCLIClient.buildArguments(
+            prompt: "Hi there",
+            model: "gemini-4-neon-medium",
+            effort: .high,
+            mode: .auto,
+            conversationID: "conv-123",
+            addDirectory: tempDir
+        )
+        XCTAssertTrue(cliArgs.contains("--output-format"))
+        XCTAssertTrue(cliArgs.contains("stream-json"))
+        XCTAssertTrue(cliArgs.contains("--conversation"))
+        XCTAssertTrue(cliArgs.contains("conv-123"))
+        XCTAssertTrue(cliArgs.contains("--print=Hi there"))
     }
 }
