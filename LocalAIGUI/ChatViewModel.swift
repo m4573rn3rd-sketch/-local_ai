@@ -203,6 +203,38 @@ final class ChatViewModel: ObservableObject {
         }
     }
     @Published var sidebarSearchText: String = ""
+    @Published var selectedTagFilter: String? = nil
+    @Published var agyModels: [AgyCLIModelOption] = AgyCLIClient.fallbackModels
+    @Published var agySelectedModel: String = UserDefaults.standard.string(forKey: "local_ai_agy_model") ?? "" {
+        didSet {
+            UserDefaults.standard.set(agySelectedModel, forKey: "local_ai_agy_model")
+            if activeSelection == .agyCLI { refreshAgyStatus() }
+        }
+    }
+    @Published var agyEffort: AgyCLIEffort = {
+        if let raw = UserDefaults.standard.string(forKey: "local_ai_agy_effort"),
+           let parsed = AgyCLIEffort(rawValue: raw) {
+            return parsed
+        }
+        return .medium
+    }() {
+        didSet {
+            UserDefaults.standard.set(agyEffort.rawValue, forKey: "local_ai_agy_effort")
+        }
+    }
+    @Published var agyMode: AgyCLIMode = {
+        if let raw = UserDefaults.standard.string(forKey: "local_ai_agy_mode"),
+           let parsed = AgyCLIMode(rawValue: raw) {
+            return parsed
+        }
+        return .auto
+    }() {
+        didSet {
+            UserDefaults.standard.set(agyMode.rawValue, forKey: "local_ai_agy_mode")
+        }
+    }
+    @Published var currentAgyConversationID: String = ""
+    @Published var agyBinaryAvailable: Bool = AgyCLIClient.findBinary() != nil
     @Published var showSidebar: Bool = true {
         didSet { saveWorkspaceState() }
     }
@@ -460,6 +492,9 @@ final class ChatViewModel: ObservableObject {
         case .mcp(let serverID):
             modelKind = "mcp"
             modelID = serverID.uuidString
+        case .agyCLI:
+            modelKind = "agy"
+            modelID = agySelectedModel.isEmpty ? "default" : agySelectedModel
         case nil:
             modelKind = nil
             modelID = nil
@@ -530,6 +565,7 @@ final class ChatViewModel: ObservableObject {
             currentSessionID = session.id
             currentSessionCreatedAt = session.createdAt
             currentSessionFolderID = session.folderID
+            currentAgyConversationID = session.agyConversationID ?? ""
             messages = Self.fromPersisted(session.messages)
             rebuildAPIMessagesFromUI()
             if let subPID = saved.lastSubchatParentID,
@@ -566,6 +602,8 @@ final class ChatViewModel: ObservableObject {
                 return .mcp(uuid)
             }
             return nil
+        case "agy":
+            return AgyCLIClient.findBinary() != nil ? .agyCLI : nil
         default:
             return nil
         }
@@ -599,6 +637,11 @@ final class ChatViewModel: ObservableObject {
                 return "MCP \(srv.name) (\(m))"
             }
             return "External MCP Server"
+        case .agyCLI:
+            if let match = agyModels.first(where: { $0.id == agySelectedModel }), !agySelectedModel.isEmpty {
+                return "agy: \(match.displayName)"
+            }
+            return agySelectedModel.isEmpty ? "Antigravity (agy CLI)" : "agy: \(agySelectedModel)"
         case .local(let url):
             return url.lastPathComponent
         case nil:
@@ -633,8 +676,52 @@ final class ChatViewModel: ObservableObject {
         return false
     }
 
+    var isUsingAgyCLI: Bool {
+        if case .agyCLI = activeSelection { return true }
+        return false
+    }
+
     var isUsingRemoteModel: Bool {
-        isUsingExternalAPI || isUsingMCPServer
+        isUsingExternalAPI || isUsingMCPServer || isUsingAgyCLI
+    }
+
+    func selectAgyCLI(model: String? = nil) {
+        if let model {
+            agySelectedModel = model
+        }
+        agyBinaryAvailable = AgyCLIClient.findBinary() != nil
+        if activeSelection == .agyCLI {
+            refreshAgyStatus()
+        } else {
+            selectModel(.agyCLI)
+        }
+    }
+
+    func refreshAgyModels() {
+        agyBinaryAvailable = AgyCLIClient.findBinary() != nil
+        Task { @MainActor in
+            let found = await AgyCLIClient.discoverModels()
+            self.agyModels = found
+            if self.activeSelection == .agyCLI {
+                self.refreshAgyStatus()
+            }
+        }
+    }
+
+    func refreshAgyStatus() {
+        guard case .agyCLI = activeSelection else { return }
+        agyBinaryAvailable = AgyCLIClient.findBinary() != nil
+        if !agyBinaryAvailable {
+            modelStatus = "agy CLI not found (~/.local/bin/agy)"
+            return
+        }
+        let cidTag = currentAgyConversationID.isEmpty ? "new thread" : "session \(String(currentAgyConversationID.prefix(8)))"
+        modelStatus = "\(activeModelDisplayName) • \(agyMode.label) • \(cidTag)"
+    }
+
+    func startNewAgyThread() {
+        currentAgyConversationID = ""
+        refreshAgyStatus()
     }
 
     var activeExternalProvider: ExternalAPIProvider? {
@@ -751,6 +838,9 @@ final class ChatViewModel: ObservableObject {
             selectedModelURL = nil
             let name = mcpStore.server(for: serverID)?.name ?? "MCP Server"
             modelStatus = "Connecting to \(name)…"
+        case .agyCLI:
+            selectedModelURL = nil
+            modelStatus = "Connecting to Antigravity CLI (agy)…"
         }
 
         // 2. Coordinate local Metal residency across windows via SharedLocalMetalPool:
@@ -785,6 +875,15 @@ final class ChatViewModel: ObservableObject {
                     _ = await self.mcpStore.testConnection(for: serverID)
                     self.refreshMCPStatus()
                 }
+
+            case .agyCLI:
+                self.engine = nil
+                await SharedLocalMetalPool.shared.releaseReference(windowID: winID)
+                guard switchID == self.modelSwitchGeneration else { return }
+                self.isLoadingModel = false
+                self.rebuildAPIMessagesFromUI()
+                self.refreshAgyStatus()
+                self.refreshAgyModels()
 
             case .local(let url):
                 self.modelStatus = "Loading \(url.lastPathComponent) on Metal…"
@@ -883,8 +982,87 @@ final class ChatViewModel: ObservableObject {
             savedSessions,
             filter: selectedFolderFilter,
             searchQuery: sidebarSearchText,
-            sortOrder: conversationSortOrder
+            sortOrder: conversationSortOrder,
+            selectedTag: selectedTagFilter
         )
+    }
+
+    var allUsedTags: [(tag: String, count: Int)] {
+        var counts: [String: (label: String, count: Int)] = [:]
+        for session in savedSessions {
+            for tag in session.tags {
+                let key = tag.lowercased()
+                if var entry = counts[key] {
+                    entry.count += 1
+                    counts[key] = entry
+                } else {
+                    counts[key] = (label: tag, count: 1)
+                }
+            }
+        }
+        return counts.values
+            .map { (tag: $0.label, count: $0.count) }
+            .sorted { lhs, rhs in
+                if lhs.count != rhs.count { return lhs.count > rhs.count }
+                return lhs.tag.localizedCaseInsensitiveCompare(rhs.tag) == .orderedAscending
+            }
+    }
+
+    var currentSessionTags: [String] {
+        savedSessions.first(where: { $0.id == currentSessionID })?.tags ?? []
+    }
+
+    func setTags(_ tags: [String], for sessionID: UUID) {
+        if sessionID == currentSessionID && !savedSessions.contains(where: { $0.id == sessionID }) {
+            ensureCurrentSessionExistsForMetadata()
+        }
+        let archive = historyStore.setTags(tags, for: sessionID)
+        savedSessions = archive.sessions
+        if let activeTag = selectedTagFilter,
+           !allUsedTags.contains(where: { $0.tag.caseInsensitiveCompare(activeTag) == .orderedSame }) {
+            selectedTagFilter = nil
+        }
+    }
+
+    func addTag(_ rawTag: String, to sessionID: UUID) {
+        if sessionID == currentSessionID && !savedSessions.contains(where: { $0.id == sessionID }) {
+            ensureCurrentSessionExistsForMetadata()
+        }
+        let archive = historyStore.addTag(rawTag, to: sessionID)
+        savedSessions = archive.sessions
+    }
+
+    func removeTag(_ tag: String, from sessionID: UUID) {
+        let archive = historyStore.removeTag(tag, from: sessionID)
+        savedSessions = archive.sessions
+        if let activeTag = selectedTagFilter,
+           !allUsedTags.contains(where: { $0.tag.caseInsensitiveCompare(activeTag) == .orderedSame }) {
+            selectedTagFilter = nil
+        }
+    }
+
+    func toggleTag(_ tag: String, for sessionID: UUID) {
+        let existing = savedSessions.first(where: { $0.id == sessionID })?.tags ?? []
+        if existing.contains(where: { $0.caseInsensitiveCompare(tag) == .orderedSame }) {
+            removeTag(tag, from: sessionID)
+        } else {
+            addTag(tag, to: sessionID)
+        }
+    }
+
+    private func ensureCurrentSessionExistsForMetadata() {
+        let session = SavedChatSession(
+            id: currentSessionID,
+            title: "New Conversation",
+            createdAt: currentSessionCreatedAt,
+            updatedAt: Date(),
+            modelName: activeModelDisplayName,
+            messages: Self.toPersisted(messages),
+            folderID: currentSessionFolderID,
+            agyConversationID: currentAgyConversationID.isEmpty ? nil : currentAgyConversationID
+        )
+        let archive = historyStore.upsertSession(session)
+        savedSessions = archive.sessions
     }
 
     func sessionCount(for filter: SidebarFolderFilter) -> Int {
@@ -1019,7 +1197,8 @@ final class ChatViewModel: ObservableObject {
             updatedAt: Date(),
             modelName: modelName,
             messages: persisted,
-            folderID: currentSessionFolderID
+            folderID: currentSessionFolderID,
+            agyConversationID: currentAgyConversationID.isEmpty ? nil : currentAgyConversationID
         )
         let archive = historyStore.upsertSession(session)
         savedSessions = archive.sessions
@@ -1036,8 +1215,12 @@ final class ChatViewModel: ObservableObject {
         currentSessionID = session.id
         currentSessionCreatedAt = session.createdAt
         currentSessionFolderID = session.folderID
+        currentAgyConversationID = session.agyConversationID ?? ""
         messages = Self.fromPersisted(session.messages)
         rebuildAPIMessagesFromUI()
+        if activeSelection == .agyCLI {
+            refreshAgyStatus()
+        }
         saveWorkspaceState()
         if let eng = engine {
             Task { await eng.resetCache() }
@@ -1313,6 +1496,7 @@ final class ChatViewModel: ObservableObject {
         persistCurrentSession()
         currentSessionID = UUID()
         currentSessionCreatedAt = Date()
+        currentAgyConversationID = ""
         if let explicitFolderID {
             currentSessionFolderID = explicitFolderID
             selectedFolderFilter = .folder(explicitFolderID)
@@ -1500,6 +1684,7 @@ final class ChatViewModel: ObservableObject {
 
         let chosenProvider: ExternalAPIProvider?
         let chosenMCP: MCPServerConfig?
+        let useAgy: Bool
         if case .external(let provider) = activeSelection {
             guard externalAPIs.hasKey(for: provider) else {
                 messages.append(ChatMessageItem(
@@ -1511,6 +1696,7 @@ final class ChatViewModel: ObservableObject {
             }
             chosenProvider = provider
             chosenMCP = nil
+            useAgy = false
         } else if case .mcp(let serverID) = activeSelection {
             guard let srv = mcpStore.server(for: serverID) else {
                 messages.append(ChatMessageItem(
@@ -1521,6 +1707,18 @@ final class ChatViewModel: ObservableObject {
             }
             chosenProvider = nil
             chosenMCP = srv
+            useAgy = false
+        } else if case .agyCLI = activeSelection {
+            guard AgyCLIClient.findBinary() != nil else {
+                messages.append(ChatMessageItem(
+                    role: .error,
+                    content: "Antigravity CLI (`agy`) not found in ~/.local/bin, /usr/local/bin, or /opt/homebrew/bin."
+                ))
+                return
+            }
+            chosenProvider = nil
+            chosenMCP = nil
+            useAgy = true
         } else {
             guard engine != nil else {
                 messages.append(ChatMessageItem(role: .error, content: "No model loaded yet."))
@@ -1528,6 +1726,7 @@ final class ChatViewModel: ObservableObject {
             }
             chosenProvider = nil
             chosenMCP = nil
+            useAgy = false
         }
 
         voice.stopListening()
@@ -1554,6 +1753,30 @@ final class ChatViewModel: ObservableObject {
         apiMessages.append(userPayload)
         isGenerating = true
 
+        if useAgy {
+            let promptForAgy = composedText ?? displayBody
+            let priorHistoryContext: String
+            if currentAgyConversationID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && messages.count > 1 {
+                let prior = messages.dropLast().suffix(8).compactMap { m -> String? in
+                    let body = m.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !body.isEmpty else { return nil }
+                    return "\(m.role == .user ? "User" : "Assistant"): \(String(body.prefix(800)))"
+                }.joined(separator: "\n\n")
+                priorHistoryContext = prior.isEmpty ? promptForAgy : "Prior conversation context:\n\(prior)\n\nCurrent user message:\n\(promptForAgy)"
+            } else {
+                priorHistoryContext = promptForAgy
+            }
+            activeTask = Task {
+                await runAgyCLITurn(prompt: priorHistoryContext)
+                await MainActor.run {
+                    self.isGenerating = false
+                    self.activeTask = nil
+                    self.persistCurrentSession()
+                }
+            }
+            return
+        }
+
         let localEngine = engine
         activeTask = Task {
             await runConversationTurn(localEngine: localEngine, externalProvider: chosenProvider, mcpServer: chosenMCP)
@@ -1572,6 +1795,82 @@ final class ChatViewModel: ObservableObject {
 
     static func isToolErrorResult(_ resultStr: String, summary: String) -> Bool {
         LocalTools.isErrorResult(resultStr, summary: summary)
+    }
+
+    private func runAgyCLITurn(prompt: String) async {
+        let assistantItem = ChatMessageItem(
+            role: .assistant,
+            content: "",
+            modelLabel: activeModelDisplayName
+        )
+        let assistantID = assistantItem.id
+        messages.append(assistantItem)
+
+        let wd = workingDirectory
+        let model = agySelectedModel
+        let effort = agyEffort
+        let mode = agyMode
+        let existingCID = currentAgyConversationID.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let callbacks = StreamCallbacks(
+            onThinking: { [weak self] chunk in
+                Task { @MainActor in
+                    guard let self, let idx = self.messages.firstIndex(where: { $0.id == assistantID }) else { return }
+                    self.messages[idx].thinking += chunk
+                }
+            },
+            onContent: { [weak self] chunk in
+                Task { @MainActor in
+                    guard let self, let idx = self.messages.firstIndex(where: { $0.id == assistantID }) else { return }
+                    self.messages[idx].content += chunk
+                    self.voice.enqueueStreamingChunk(chunk)
+                }
+            }
+        )
+
+        do {
+            let res = try await AgyCLIClient.generate(
+                prompt: prompt,
+                workingDirectory: wd,
+                model: model,
+                effort: effort,
+                mode: mode,
+                conversationID: existingCID.isEmpty ? nil : existingCID,
+                callbacks: callbacks
+            )
+            if let newCID = res.conversationID, !newCID.isEmpty {
+                currentAgyConversationID = newCID
+                refreshAgyStatus()
+            }
+            let promptToks = (res.timings["prompt_n"] as? Int) ?? 0
+            let outToks = (res.timings["predicted_n"] as? Int) ?? 0
+            if promptToks > 0 || outToks > 0 {
+                sessionTokenUsage.record(isCloud: true, providerKey: "agy", promptTokens: promptToks, completionTokens: outToks)
+                tokenUsage = historyStore.recordTokenUsage(isCloud: true, providerKey: "agy", promptTokens: promptToks, completionTokens: outToks).tokenUsage
+            }
+            if let idx = messages.firstIndex(where: { $0.id == assistantID }) {
+                messages[idx].content = res.content
+                messages[idx].thinking = res.thinking
+                messages[idx].stats = Self.stripANSI(formatStats(timings: res.timings))
+                if res.content.isEmpty && res.thinking.isEmpty {
+                    messages.remove(at: idx)
+                }
+            }
+            if res.interrupted {
+                voice.stopSpeaking()
+            } else {
+                voice.flushStreamingSpeech()
+            }
+            if !res.content.isEmpty {
+                apiMessages.append(["role": "assistant", "content": res.content])
+            }
+        } catch {
+            if let idx = messages.firstIndex(where: { $0.id == assistantID }),
+               messages[idx].content.isEmpty && messages[idx].thinking.isEmpty {
+                messages.remove(at: idx)
+            }
+            messages.append(ChatMessageItem(role: .error, content: error.localizedDescription))
+        }
     }
 
     private func runConversationTurn(
@@ -1950,6 +2249,7 @@ final class ChatViewModel: ObservableObject {
 
         let chosenProvider: ExternalAPIProvider?
         let chosenMCP: MCPServerConfig?
+        let useAgy: Bool
         if case .external(let provider) = activeSelection {
             guard externalAPIs.hasKey(for: provider) else {
                 messages[parentIdx].subMessages.append(ChatMessageItem(
@@ -1960,6 +2260,7 @@ final class ChatViewModel: ObservableObject {
             }
             chosenProvider = provider
             chosenMCP = nil
+            useAgy = false
         } else if case .mcp(let serverID) = activeSelection {
             guard let srv = mcpStore.server(for: serverID) else {
                 messages[parentIdx].subMessages.append(ChatMessageItem(
@@ -1970,6 +2271,18 @@ final class ChatViewModel: ObservableObject {
             }
             chosenProvider = nil
             chosenMCP = srv
+            useAgy = false
+        } else if case .agyCLI = activeSelection {
+            guard AgyCLIClient.findBinary() != nil else {
+                messages[parentIdx].subMessages.append(ChatMessageItem(
+                    role: .error,
+                    content: "Antigravity CLI (`agy`) not found in ~/.local/bin."
+                ))
+                return
+            }
+            chosenProvider = nil
+            chosenMCP = nil
+            useAgy = true
         } else {
             guard engine != nil else {
                 messages[parentIdx].subMessages.append(ChatMessageItem(
@@ -1980,10 +2293,85 @@ final class ChatViewModel: ObservableObject {
             }
             chosenProvider = nil
             chosenMCP = nil
+            useAgy = false
         }
 
         subchatInputText = ""
         messages[parentIdx].subMessages.append(ChatMessageItem(role: .user, content: trimmed))
+
+        if useAgy {
+            let parentSnippet = String(messages[parentIdx].content.prefix(1200))
+            let subPrompt = "Follow-up in sub-conversation anchored on this response:\n---\n\(parentSnippet)\n---\n\nUser question:\n\(trimmed)"
+            let wd = workingDirectory
+            let model = agySelectedModel
+            let effort = agyEffort
+            let mode = agyMode
+            let cid = currentAgyConversationID.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            isSubchatGenerating = true
+            runningSubchatParentID = parentID
+            subchatTask = Task { [weak self] in
+                guard let self else { return }
+                let assistantItem = ChatMessageItem(role: .assistant, content: "", modelLabel: self.activeModelDisplayName)
+                let aid = assistantItem.id
+                if let pIdx = self.messages.firstIndex(where: { $0.id == parentID }) {
+                    self.messages[pIdx].subMessages.append(assistantItem)
+                }
+                let callbacks = StreamCallbacks(
+                    onThinking: { [weak self] chunk in
+                        Task { @MainActor in
+                            guard let self,
+                                  let pIdx = self.messages.firstIndex(where: { $0.id == parentID }),
+                                  let sIdx = self.messages[pIdx].subMessages.firstIndex(where: { $0.id == aid }) else { return }
+                            self.messages[pIdx].subMessages[sIdx].thinking += chunk
+                        }
+                    },
+                    onContent: { [weak self] chunk in
+                        Task { @MainActor in
+                            guard let self,
+                                  let pIdx = self.messages.firstIndex(where: { $0.id == parentID }),
+                                  let sIdx = self.messages[pIdx].subMessages.firstIndex(where: { $0.id == aid }) else { return }
+                            self.messages[pIdx].subMessages[sIdx].content += chunk
+                        }
+                    }
+                )
+                do {
+                    let res = try await AgyCLIClient.generate(
+                        prompt: subPrompt,
+                        workingDirectory: wd,
+                        model: model,
+                        effort: effort,
+                        mode: mode,
+                        conversationID: cid.isEmpty ? nil : cid,
+                        callbacks: callbacks
+                    )
+                    if let newCID = res.conversationID, !newCID.isEmpty {
+                        self.currentAgyConversationID = newCID
+                    }
+                    if let pIdx = self.messages.firstIndex(where: { $0.id == parentID }),
+                       let sIdx = self.messages[pIdx].subMessages.firstIndex(where: { $0.id == aid }) {
+                        self.messages[pIdx].subMessages[sIdx].content = res.content
+                        self.messages[pIdx].subMessages[sIdx].thinking = res.thinking
+                        self.messages[pIdx].subMessages[sIdx].stats = Self.stripANSI(formatStats(timings: res.timings))
+                    }
+                } catch {
+                    if let pIdx = self.messages.firstIndex(where: { $0.id == parentID }) {
+                        if let sIdx = self.messages[pIdx].subMessages.firstIndex(where: { $0.id == aid }),
+                           self.messages[pIdx].subMessages[sIdx].content.isEmpty {
+                            self.messages[pIdx].subMessages.remove(at: sIdx)
+                        }
+                        self.messages[pIdx].subMessages.append(ChatMessageItem(role: .error, content: error.localizedDescription))
+                    }
+                }
+                self.isSubchatGenerating = false
+                if self.runningSubchatParentID == parentID {
+                    self.runningSubchatParentID = nil
+                }
+                self.subchatTask = nil
+                self.persistCurrentSession()
+            }
+            return
+        }
 
         let sysMsg = ConversationStore.buildSystemMessage(
             base: baseSystemPrompt,
