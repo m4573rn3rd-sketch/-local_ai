@@ -95,4 +95,49 @@ final class LinuxCoreTests: XCTestCase {
         let cText = String(data: cData, encoding: .utf8) ?? ""
         XCTAssertTrue(cText.contains("Swift MCP test entry"))
     }
+
+    func testBuiltInWebServerRendersHTMLCSSJSSVG() async throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("local-ai-linux-web-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        try "<!doctype html><html><body><h1>Linux Web OK</h1></body></html>"
+            .write(to: tmp.appendingPathComponent("index.html"), atomically: true, encoding: .utf8)
+        try "h1 { color: #22d3ee; }"
+            .write(to: tmp.appendingPathComponent("style.css"), atomically: true, encoding: .utf8)
+        try "window.ok = true;"
+            .write(to: tmp.appendingPathComponent("main.js"), atomically: true, encoding: .utf8)
+        try "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"10\" height=\"10\"/></svg>"
+            .write(to: tmp.appendingPathComponent("icon.svg"), atomically: true, encoding: .utf8)
+
+        let opts = try CLIOptions.parse(["local-ai", "--serve-web", "--web-port", "8085", "--web-root", tmp.path])
+        XCTAssertTrue(opts.serveWeb)
+        XCTAssertEqual(opts.webPort, 8085)
+
+        let server = BuiltInWebServer(config: BuiltInWebServerConfig(host: "127.0.0.1", port: 0, rootDirectory: tmp))
+        try server.start()
+        defer { server.stop() }
+        let port = server.boundPort
+        XCTAssertGreaterThan(port, 0)
+
+        let checks: [(String, String, String)] = [
+            ("/", "text/html; charset=utf-8", "Linux Web OK"),
+            ("/style.css", "text/css; charset=utf-8", "#22d3ee"),
+            ("/main.js", "application/javascript; charset=utf-8", "window.ok = true"),
+            ("/icon.svg", "image/svg+xml", "<svg")
+        ]
+        for (path, expectedMime, needle) in checks {
+            let (data, resp) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)\(path)")!)
+            let http = try XCTUnwrap(resp as? HTTPURLResponse)
+            XCTAssertEqual(http.statusCode, 200)
+            XCTAssertEqual(http.value(forHTTPHeaderField: "Content-Type"), expectedMime)
+            XCTAssertTrue(String(data: data, encoding: .utf8)?.contains(needle) == true)
+        }
+
+        switch server.resolveRequestPath("/%2e%2e/etc/passwd") {
+        case .forbidden: break
+        default: XCTFail("Path traversal should be forbidden")
+        }
+    }
 }

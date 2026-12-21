@@ -38,6 +38,10 @@ struct CLIOptions: Equatable {
     var mcpUpstreamURL: URL? = nil
     var imageModelPath: URL? = nil
     var imageModelsDir: URL? = nil
+    var serveWeb: Bool = false
+    var webHost: String = "0.0.0.0"
+    var webPort: UInt16 = 8080
+    var webRoot: URL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
 
     static let defaultModelName = "Qwen3.5-4B-Q4_K_M.gguf"
 
@@ -127,6 +131,18 @@ struct CLIOptions: Equatable {
                 opts.imageModelPath = expandPath(try requireValue(arg))
             case "--image-models-dir":
                 opts.imageModelsDir = expandPath(try requireValue(arg))
+            case "--serve-web":
+                opts.serveWeb = true
+            case "--web-host":
+                opts.webHost = try requireValue(arg)
+            case "--web-port":
+                let val = try requireValue(arg)
+                guard let p = UInt16(val), p > 0 else {
+                    throw NSError(domain: "CLI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid --web-port: \(val)"])
+                }
+                opts.webPort = p
+            case "--web-root":
+                opts.webRoot = expandPath(try requireValue(arg))
             case "--":
                 opts.promptParts.append(contentsOf: args[(i + 1)...])
                 return opts
@@ -168,6 +184,10 @@ struct CLIOptions: Equatable {
           --mcp-upstream <url>      Optional upstream OpenAI/Ollama base URL
           --image-model <path>      Optional diffusion model (.gguf/.safetensors) for MCP image generation
           --image-models-dir <dir>  Optional directory containing image diffusion models
+          --serve-web               Run built-in Swift static web server (.html, .css, .js, .svg)
+          --web-host <ip>           Web server bind address (default: 0.0.0.0)
+          --web-port <port>         Web server port (default: 8080)
+          --web-root <dir>          Root directory to serve static web files from (default: current dir)
           -v, --verbose             Show raw llama-server logs
           -V, --version             Show version and developer info
           -h, --help                Show this help

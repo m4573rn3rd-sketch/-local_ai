@@ -130,6 +130,11 @@ struct LocalAI {
             return
         }
 
+        if options.serveWeb {
+            await runWebServerMode(options: options)
+            return
+        }
+
         let pipedInput = TerminalIO.readAllPipedStdin()
         let cliPrompt = options.promptParts.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         let singleShotPrompt: String?
@@ -519,6 +524,40 @@ struct LocalAI {
         TerminalIO.writeOut("  Image backend: \(imgDesc)\n")
         TerminalIO.writeOut("  Endpoints:     /mcp  |  /v1/models  |  /v1/chat/completions  |  /v1/images/generations  |  /health\n")
         TerminalIO.writeOut("  Auth:          \(cfg.apiKey.isEmpty ? "none (LAN/local)" : "Bearer token enabled")\n")
+        TerminalIO.writeOut("Press Control+C to stop.\n")
+
+        while server.isRunning {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+    }
+
+    static func runWebServerMode(options: CLIOptions) async {
+        let cfg = BuiltInWebServerConfig(
+            host: options.webHost,
+            port: options.webPort,
+            rootDirectory: options.webRoot
+        )
+        let server = BuiltInWebServer(config: cfg)
+
+        let signals = SignalController()
+        signals.install(onTerminate: {
+            server.stop()
+        })
+        defer {
+            server.stop()
+        }
+
+        do {
+            try server.start()
+        } catch {
+            TerminalIO.writeErr("Failed to start web server: \(error.localizedDescription)\n")
+            exitProcess(1)
+        }
+
+        TerminalIO.writeOut("Local AI Web Server v\(AppMetadata.version) listening on http://\(cfg.host):\(server.boundPort)/\n")
+        TerminalIO.writeOut("  Web root:      \(server.resolvedRootDirectory.path)\n")
+        TerminalIO.writeOut("  Rendered:      .html, .css, .js, .svg, .json, images & static assets\n")
+        TerminalIO.writeOut("  Health check:  http://\(cfg.host):\(server.boundPort)/_health\n")
         TerminalIO.writeOut("Press Control+C to stop.\n")
 
         while server.isRunning {

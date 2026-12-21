@@ -1,23 +1,33 @@
 // swift-tools-version: 5.9
+import Foundation
 import PackageDescription
 
 var packageTargets: [Target] = []
+var executableDependencies: [Target.Dependency] = []
+var executableLinkerSettings: [LinkerSetting] = []
+var executableSwiftSettings: [SwiftSetting] = []
 
 #if os(Linux)
-packageTargets.append(
-    .systemLibrary(
-        name: "llama",
-        path: "Sources/CllamaLinux"
+let hasSystemLlama = FileManager.default.fileExists(atPath: "/usr/local/lib/libllama.so")
+    || FileManager.default.fileExists(atPath: "/usr/local/lib/libllama.a")
+
+if hasSystemLlama {
+    packageTargets.append(
+        .systemLibrary(
+            name: "llama",
+            path: "Sources/CllamaLinux"
+        )
     )
-)
-let executableLinkerSettings: [LinkerSetting] = [
-    .linkedLibrary("llama"),
-    .linkedLibrary("ggml"),
-    .unsafeFlags(["-L/usr/local/lib", "-Xlinker", "-rpath", "-Xlinker", "/usr/local/lib"])
-]
-let executableSwiftSettings: [SwiftSetting] = [
-    .unsafeFlags(["-I/usr/local/include"])
-]
+    executableDependencies = ["llama"]
+    executableLinkerSettings = [
+        .linkedLibrary("llama"),
+        .linkedLibrary("ggml"),
+        .unsafeFlags(["-L/usr/local/lib", "-Xlinker", "-rpath", "-Xlinker", "/usr/local/lib"])
+    ]
+    executableSwiftSettings = [
+        .unsafeFlags(["-I/usr/local/include"])
+    ]
+}
 #else
 packageTargets.append(
     .binaryTarget(
@@ -25,16 +35,16 @@ packageTargets.append(
         path: "Frameworks/llama.xcframework"
     )
 )
-let executableLinkerSettings: [LinkerSetting] = [
+executableDependencies = ["llama"]
+executableLinkerSettings = [
     .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path", "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])
 ]
-let executableSwiftSettings: [SwiftSetting] = []
 #endif
 
 packageTargets.append(
     .executableTarget(
         name: "local-ai",
-        dependencies: ["llama"],
+        dependencies: executableDependencies,
         path: "local_ai",
         swiftSettings: executableSwiftSettings,
         linkerSettings: executableLinkerSettings

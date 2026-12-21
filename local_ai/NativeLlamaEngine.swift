@@ -5,7 +5,9 @@ import Glibc
 #endif
 import Dispatch
 import Foundation
+#if canImport(llama)
 import llama
+#endif
 
 /// Common interface for both in-process `NativeLlamaEngine` and optional HTTP `--url` `ChatClient`.
 protocol ChatBackend: AnyObject {
@@ -27,6 +29,7 @@ struct StreamCallbacks: Sendable {
     var onContent: (@Sendable (String) -> Void)?
 }
 
+#if canImport(llama)
 /// In-process Swift wrapper over `llama.cpp` (`llama.xcframework`) with Metal acceleration.
 actor NativeLlamaActor {
     private let resourceLock = NSLock()
@@ -505,6 +508,48 @@ actor NativeLlamaActor {
         return nil
     }
 }
+#else
+/// Lightweight stub used when building the Linux CLI/Web/MCP server without `libllama`.
+actor NativeLlamaActor {
+    static func shutdownBackend() {}
+    static func configureLogging(verbose: Bool) {}
+
+    init(
+        modelPath: URL,
+        ctxSize: Int = 4096,
+        gpuLayers: Int32 = 0,
+        verbose: Bool = false
+    ) throws {
+        throw NSError(
+            domain: "NativeLlamaEngine",
+            code: 99,
+            userInfo: [NSLocalizedDescriptionKey: "This local-ai binary was built without libllama (in-process GGUF inference unavailable). Use --serve-web, --url, or --serve-mcp --mcp-upstream."]
+        )
+    }
+
+    nonisolated func requestAbort() {}
+    nonisolated func releaseResourcesSync() {}
+    func resetCache() {}
+    func modelDescription() -> String { "Unavailable (built without libllama)" }
+
+    func generate(
+        messages: [[String: Any]],
+        tools: [[String: Any]]?,
+        temperature: Double,
+        maxTokens: Int,
+        enableThinking: Bool,
+        topP: Double = 0.95,
+        topK: Int = 40,
+        callbacks: StreamCallbacks
+    ) throws -> (content: String, thinking: String, toolCalls: [ToolCallItem], timings: [String: Any], interrupted: Bool) {
+        throw NSError(
+            domain: "NativeLlamaEngine",
+            code: 99,
+            userInfo: [NSLocalizedDescriptionKey: "In-process GGUF inference is not enabled in this build."]
+        )
+    }
+}
+#endif
 
 /// CLI-compatible ChatBackend wrapping `NativeLlamaActor` for terminal streaming.
 final class NativeLlamaBackend: ChatBackend {
