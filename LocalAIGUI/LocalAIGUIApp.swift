@@ -26,11 +26,17 @@ final class AppWindowRegistry: ObservableObject {
 
     @Published private(set) var focusedViewModel: ChatViewModel?
     private var openWindows: [UUID: WeakWindowBox] = [:]
+    private var nsWindowsByID: [UUID: WeakNSWindowBox] = [:]
     private var primaryClaimed = false
 
     private final class WeakWindowBox {
         weak var vm: ChatViewModel?
         init(_ vm: ChatViewModel) { self.vm = vm }
+    }
+
+    private final class WeakNSWindowBox {
+        weak var window: NSWindow?
+        init(_ window: NSWindow) { self.window = window }
     }
 
     init(autoLoadModel: Bool) {
@@ -46,6 +52,30 @@ final class AppWindowRegistry: ObservableObject {
 
     var activeViewModel: ChatViewModel {
         focusedViewModel ?? primaryViewModel
+    }
+
+    func viewModel(for windowID: UUID) -> ChatViewModel? {
+        if let vm = openWindows[windowID]?.vm {
+            return vm
+        }
+        if primaryViewModel.windowID == windowID {
+            return primaryViewModel
+        }
+        return focusedViewModel ?? primaryViewModel
+    }
+
+    func registerNSWindow(_ window: NSWindow, for windowID: UUID) {
+        nsWindowsByID[windowID] = WeakNSWindowBox(window)
+    }
+
+    func bringMainWindowToFront(windowID: UUID) {
+        if let win = nsWindowsByID[windowID]?.window {
+            win.makeKeyAndOrderFront(nil)
+            return
+        }
+        if let fallback = nsWindowsByID[primaryViewModel.windowID]?.window {
+            fallback.makeKeyAndOrderFront(nil)
+        }
     }
 
     /// Returns the primary ViewModel for the very first window, and a brand-new independent
@@ -75,6 +105,7 @@ final class AppWindowRegistry: ObservableObject {
 
     func unregister(_ vm: ChatViewModel) {
         openWindows.removeValue(forKey: vm.windowID)
+        nsWindowsByID.removeValue(forKey: vm.windowID)
         if vm.windowID == primaryViewModel.windowID {
             primaryClaimed = false
         }
@@ -96,12 +127,13 @@ final class AppWindowRegistry: ObservableObject {
     }
 }
 
-/// Observes when its host `NSWindow` becomes key so Menu Bar commands target the focused window.
+/// Observes when its host `NSWindow` attaches and becomes key so Menu Bar commands and Sub-Chat returns target the exact window.
 private struct WindowKeyObserver: NSViewRepresentable {
+    var onAttach: (NSWindow) -> Void = { _ in }
     var onBecomeKey: () -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onBecomeKey: onBecomeKey)
+        Coordinator(onAttach: onAttach, onBecomeKey: onBecomeKey)
     }
 
     func makeNSView(context: Context) -> NSView {
@@ -115,6 +147,7 @@ private struct WindowKeyObserver: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.onAttach = onAttach
         context.coordinator.onBecomeKey = onBecomeKey
         if let win = nsView.window {
             context.coordinator.attach(to: win)
@@ -122,11 +155,13 @@ private struct WindowKeyObserver: NSViewRepresentable {
     }
 
     final class Coordinator: NSObject {
+        var onAttach: (NSWindow) -> Void
         var onBecomeKey: () -> Void
         private weak var observedWindow: NSWindow?
         private var observer: NSObjectProtocol?
 
-        init(onBecomeKey: @escaping () -> Void) {
+        init(onAttach: @escaping (NSWindow) -> Void, onBecomeKey: @escaping () -> Void) {
+            self.onAttach = onAttach
             self.onBecomeKey = onBecomeKey
         }
 
@@ -136,6 +171,7 @@ private struct WindowKeyObserver: NSViewRepresentable {
                 NotificationCenter.default.removeObserver(obs)
             }
             observedWindow = window
+            onAttach(window)
             observer = NotificationCenter.default.addObserver(
                 forName: NSWindow.didBecomeKeyNotification,
                 object: window,
@@ -176,9 +212,14 @@ private struct ChatWindowHostView: View {
         .frame(minWidth: 760, minHeight: 480)
         .preferredColorScheme(viewModel.appearance.colorScheme)
         .background(
-            WindowKeyObserver {
-                registry.markFocused(viewModel)
-            }
+            WindowKeyObserver(
+                onAttach: { win in
+                    registry.registerNSWindow(win, for: viewModel.windowID)
+                },
+                onBecomeKey: {
+                    registry.markFocused(viewModel)
+                }
+            )
         )
         .onAppear {
             viewModel.applyAppearance()
@@ -235,7 +276,9 @@ struct LocalAIGUIApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("Local AI", id: "chat-window") {
+        // Value-keyed WindowGroup guarantees `openWindow(id: "chat-window", value: UUID())` ALWAYS opens
+        // a brand-new simultaneous window without closing or replacing any existing window!
+        WindowGroup("Local AI", id: "chat-window", for: UUID.self) { _ in
             ChatWindowHostView(registry: registry, autoLoadModel: autoLoadModel)
                 .onAppear {
                     let reg = registry
@@ -245,6 +288,8 @@ struct LocalAIGUIApp: App {
                         }
                     }
                 }
+        } defaultValue: {
+            UUID()
         }
         .defaultSize(width: 1240, height: 700)
         .commands {
@@ -278,7 +323,7 @@ struct LocalAIGUIApp: App {
             // File Menu: New Window (⌘N), New Chat (⌘K), Import, Export, Settings
             CommandGroup(replacing: .newItem) {
                 Button("New Window") {
-                    openWindow(id: "chat-window")
+                    openWindow(id: "chat-window", value: UUID())
                 }
                 .keyboardShortcut("n", modifiers: .command)
 
@@ -476,6 +521,27 @@ struct LocalAIGUIApp: App {
                 .preferredColorScheme(registry.primaryViewModel.appearance.colorScheme)
         }
         .defaultSize(width: 960, height: 640)
+
+        WindowGroup("Sub-Conversation", id: "subchat-window", for: SubchatWindowRequest.self) { $req in
+            if let req, let targetVM = registry.viewModel(for: req.windowID) {
+                SubConversationWindowView(
+                    parentMessageID: req.parentMessageID,
+                    viewModel: targetVM,
+                    voice: targetVM.voice,
+                    externalAPIs: targetVM.externalAPIs,
+                    mcpStore: targetVM.mcpStore,
+                    onReturnToMain: {
+                        registry.bringMainWindowToFront(windowID: req.windowID)
+                    }
+                )
+                .preferredColorScheme(targetVM.appearance.colorScheme)
+            } else {
+                Text("Sub-Conversation parent chat is no longer open.")
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 400, minHeight: 240)
+            }
+        }
+        .defaultSize(width: 780, height: 620)
     }
 }
 

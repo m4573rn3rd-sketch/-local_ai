@@ -237,6 +237,7 @@ final class ChatViewModel: ObservableObject {
     @Published var customSystemPrompt: String = ChatViewModel.defaultSystemPrompt
     @Published var pendingApproval: PendingToolApproval?
     @Published var activeSubchatParentID: UUID? = nil
+    @Published var runningSubchatParentID: UUID? = nil
     @Published var subchatInputText: String = ""
     @Published var isSubchatGenerating: Bool = false
     @Published var mcpServerRunning: Bool = false
@@ -1850,6 +1851,14 @@ final class ChatViewModel: ObservableObject {
         activeSubchatParent?.subMessages ?? []
     }
 
+    func subchatParent(for parentID: UUID) -> ChatMessageItem? {
+        messages.first(where: { $0.id == parentID })
+    }
+
+    func subchatMessages(for parentID: UUID) -> [ChatMessageItem] {
+        subchatParent(for: parentID)?.subMessages ?? []
+    }
+
     func openSubchat(for messageID: UUID) {
         guard let msg = messages.first(where: { $0.id == messageID }),
               msg.role == .assistant,
@@ -1860,21 +1869,33 @@ final class ChatViewModel: ObservableObject {
         saveWorkspaceState()
     }
 
-    func closeSubchat() {
-        stopSubchatGenerating()
-        activeSubchatParentID = nil
+    /// Closes the Sub-Conversation window and returns to the main chat WITHOUT cancelling any running sub-chat generation.
+    func dismissSubchatWindow(for parentID: UUID? = nil) {
+        if let target = parentID {
+            if activeSubchatParentID == target {
+                activeSubchatParentID = nil
+            }
+        } else {
+            activeSubchatParentID = nil
+        }
         persistCurrentSession()
         saveWorkspaceState()
+    }
+
+    func closeSubchat() {
+        dismissSubchatWindow()
     }
 
     func stopSubchatGenerating() {
         if isSubchatGenerating {
             engine?.requestAbort()
         }
+        let targetPID = runningSubchatParentID ?? activeSubchatParentID
         subchatTask?.cancel()
         subchatTask = nil
         isSubchatGenerating = false
-        if let pid = activeSubchatParentID,
+        runningSubchatParentID = nil
+        if let pid = targetPID,
            let pIdx = messages.firstIndex(where: { $0.id == pid }),
            let last = messages[pIdx].subMessages.last,
            last.role == .assistant,
@@ -1884,16 +1905,18 @@ final class ChatViewModel: ObservableObject {
         }
     }
 
-    func clearSubchat() {
-        stopSubchatGenerating()
-        guard let pid = activeSubchatParentID,
+    func clearSubchat(for explicitParentID: UUID? = nil) {
+        guard let pid = explicitParentID ?? activeSubchatParentID,
               let pIdx = messages.firstIndex(where: { $0.id == pid }) else { return }
+        if runningSubchatParentID == pid {
+            stopSubchatGenerating()
+        }
         messages[pIdx].subMessages.removeAll()
         persistCurrentSession()
     }
 
-    func promoteSubchatToMain() {
-        guard let pid = activeSubchatParentID,
+    func promoteSubchatToMain(for explicitParentID: UUID? = nil) {
+        guard let pid = explicitParentID ?? activeSubchatParentID,
               let pIdx = messages.firstIndex(where: { $0.id == pid }) else { return }
         let thread = messages[pIdx].subMessages.filter {
             ($0.role == .user || $0.role == .assistant) && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -1912,16 +1935,15 @@ final class ChatViewModel: ObservableObject {
         ))
         rebuildAPIMessagesFromUI()
         persistCurrentSession()
-        closeSubchat()
     }
 
-    func sendSubchatMessage() {
+    func sendSubchatMessage(for explicitParentID: UUID? = nil) {
         let trimmed = subchatInputText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               !isSubchatGenerating,
               !isGenerating,
               !isLoadingModel,
-              let parentID = activeSubchatParentID,
+              let parentID = explicitParentID ?? activeSubchatParentID,
               let parentIdx = messages.firstIndex(where: { $0.id == parentID }) else {
             return
         }
@@ -1979,6 +2001,7 @@ final class ChatViewModel: ObservableObject {
         )
 
         isSubchatGenerating = true
+        runningSubchatParentID = parentID
         let localEngine = engine
         subchatTask = Task { [weak self] in
             guard let self else { return }
@@ -1991,6 +2014,9 @@ final class ChatViewModel: ObservableObject {
             )
             await MainActor.run {
                 self.isSubchatGenerating = false
+                if self.runningSubchatParentID == parentID {
+                    self.runningSubchatParentID = nil
+                }
                 self.subchatTask = nil
                 self.persistCurrentSession()
             }
